@@ -76,8 +76,8 @@ struct Setting { int index; float value; };   //int, not VstInt32: this is above
   static const bool   kZeroLatency   = true;
   static const bool   kHasEditor     = false;
   static const char * const kParamNames[] =
-      { "Sensitv", "Bandwid", "SrchTo", "Harmncs", "Freq", "Rumble", "Dry/Wet" };
-  static const int kChunkFloats = kNumParameters;
+      { "Sensitv", "Bandwid", "SrchTo", "Harmncs", "Freq", "Rumble" };
+  //kChunkFloats comes from Dehum.h: seven, one more than the sliders - see there
   static const Setting * const kArm = 0;
   static const size_t kArmCount = 0;
 #elif defined(VST_PLUGIN_DECLICK)
