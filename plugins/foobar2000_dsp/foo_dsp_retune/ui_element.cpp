@@ -17,6 +17,8 @@
  *  two buttons onto the nearest key below and above (retune::keySteps). The
  *  key is read from KEY first, then the container's key slot (INITIALKEY, or
  *  INITIAL KEY - an mp3's TKEY). Both must be there; otherwise no buttons.
+ *  The keys are at A=440, or at A=435 where the recording year (ORIGINALDATE
+ *  first, then DATE) makes that the likelier, by foo_bpm's own era table.
  * ======================================== */
 
 #include "stdafx.h"
@@ -53,12 +55,23 @@ bool key_steps_of(const metadb_handle_ptr & track, retune::KeyStep & down, retun
     double tuning = 0.0;
     if (!retune::parseTuning(fi.meta_get("TUNING", 0), tuning)) return false;
 
+    // The year says which A the keys are at, as foo_bpm decides it: the
+    // original date first, being when the side was cut, not reissued.
+    int year = 0;
+    static const char * const dateFields[] =
+        { "ORIGINALDATE", "ORIGINAL DATE", "ORIGINALYEAR", "DATE", "YEAR" };
+    for (const char * field : dateFields) {
+        year = retune::yearOfTag(fi.meta_get(field, 0));
+        if (year) break;
+    }
+    const bool a435 = retune::eraA435(tuning, year);
+
     static const char * const keyFields[] = { "KEY", "INITIALKEY", "INITIAL KEY" };
     for (const char * field : keyFields) {
         int root = 0;
         bool minor = false;
         if (retune::parseKey(fi.meta_get(field, 0), root, minor))
-            return retune::keySteps(root, minor, tuning, up, down);
+            return retune::keySteps(root, minor, tuning, up, down, a435);
     }
     return false;
 }

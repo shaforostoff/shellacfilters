@@ -643,8 +643,60 @@ const char * keyName(int root, bool minor) {
     return minor ? minr[mod12(root)] : major[mod12(root)];
 }
 
-bool keySteps(int root, bool minor, double tuningCents, KeyStep & up, KeyStep & down) {
+double a435Cents() { return 1200.0 * log2(435.0 / 440.0); }
+
+int yearOfTag(const char * date) {
+    if (!date) return 0;
+    for (const char * p = date; p[0]; ++p) {
+        if (p[0] < '0' || p[0] > '9' || p[1] < '0' || p[1] > '9' ||
+            p[2] < '0' || p[2] > '9' || p[3] < '0' || p[3] > '9') continue;
+        const int year = (p[0] - '0') * 1000 + (p[1] - '0') * 100 + (p[2] - '0') * 10 + (p[3] - '0');
+        if (year >= 1800 && year <= 2099) return year;
+    }
+    return 0;
+}
+
+// Copied from foo_bpm (bpmcore key_era_p435): Biagi 1927-1948 and Troilo
+// 1938-1945, 281 dated sides. Troilo was on 440 by 1941, Biagi at 435 through
+// 1943, so the changeover is wide and its values are shrunk toward even odds.
+double eraP435(int year) {
+    if (year <= 0 || year >= 1976) return -1.0;
+    if (year < 1939) return 0.75;     // measured 100 %, shrunk
+    switch (year) {
+        case 1939: return 0.70;
+        case 1940: return 0.65;
+        case 1941: return 0.50;       // measured 43 %
+        case 1942: return 0.45;       // measured 33 %
+        case 1943: return 0.42;       // measured 29 %
+        case 1944: return 0.25;       // measured 0 %, shrunk
+        default:   return 0.0;        // 1945-1975: A=440 alone
+    }
+}
+
+// foo_bpm's suggest_retune, keeping only which A its first suggestion is for.
+bool eraA435(double tuningCents, int year) {
+    const double p435 = eraP435(year);
+    if (p435 <= 0.0) return false;
+    const double wraps[3] = { 0.0, -100.0, 100.0 };
+    double best = 1e9;
+    bool bestA435 = false;
+    for (int w = 0; w < 3; ++w) {
+        for (int t = 0; t < 2; ++t) {
+            const bool a435 = (t == 0);
+            const double err = tuningCents + wraps[w] - (a435 ? a435Cents() : 0.0);
+            if (fabs(err) > 60.0) continue;
+            const double rank = fabs(err) / 100.0 - 0.45 * (a435 ? p435 : 1.0 - p435);
+            if (rank < best) { best = rank; bestA435 = a435; }
+        }
+    }
+    return bestA435;
+}
+
+bool keySteps(int root, bool minor, double tuningCents, KeyStep & up, KeyStep & down,
+              bool a435) {
     if (!(tuningCents >= -1200.0 && tuningCents <= 1200.0)) return false;
+    // Against the A the keys are at: A=435 is a key's worth of -19.79 cents.
+    if (a435) tuningCents -= a435Cents();
     // The track's root sits at root * 100 + tuning; a step of c lands it on
     // a key when tuning + c is a whole number of semitones k, the key k up.
     const double half = 0.5;
@@ -656,6 +708,7 @@ bool keySteps(int root, bool minor, double tuningCents, KeyStep & up, KeyStep & 
     down.percent = percentOfCents(down.cents);
     up.root = mod12(root + kUp);     up.minor = minor;
     down.root = mod12(root + kDown); down.minor = minor;
+    up.a435 = down.a435 = a435;
     return up.percent <= kMaxPercent && down.percent >= kMinPercent;
 }
 

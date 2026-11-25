@@ -223,6 +223,27 @@ int main() {
               std::string(retune::keyName(1, false)) == "Db" &&
               std::string(retune::keyName(-1, true)) == "Bm",
               "key names spelt as foo_bpm spells them");
+
+        // Which A the keys are at, by foo_bpm's era table.
+        check(retune::yearOfTag("1941") == 1941 && retune::yearOfTag("1941-03-12") == 1941 &&
+              retune::yearOfTag("12/03/1941") == 1941 && retune::yearOfTag("") == 0 &&
+              retune::yearOfTag(nullptr) == 0 && retune::yearOfTag("0123") == 0,
+              "year from a date tag, any of the usual formats");
+        check(fabs(retune::a435Cents() + 19.7857) < 1e-3 &&
+              retune::eraP435(1938) == 0.75 && retune::eraP435(1941) == 0.5 &&
+              retune::eraP435(1950) == 0.0 && retune::eraP435(1976) == -1.0 &&
+              retune::eraP435(0) == -1.0,
+              "A=435 is -19.79 c; foo_bpm's shares by year");
+        check(retune::eraA435(-34.4, 1940) && !retune::eraA435(-34.4, 1971) &&
+              !retune::eraA435(-34.4, 0) && retune::eraA435(-20.0, 1943) &&
+              !retune::eraA435(0.0, 1943) && retune::eraA435(-5.0, 1935) &&
+              !retune::eraA435(0.0, 1944),
+              "A=435 where the year and the tuning make it the likelier");
+        got = retune::keySteps(8, true, -34.4, up, down, true);
+        check(got && up.a435 && down.a435 && up.root == 8 && down.root == 7 &&
+              fabs(up.cents - (-19.7857 + 34.4)) < 1e-3 &&
+              fabs(down.cents - (-119.7857 + 34.4)) < 1e-3,
+              "G#m at -34.4 c onto A=435: G#m +14.6 c (+0.85 %), Gm -85.4 c (-4.81 %)");
     }
 
     // 2 ------------------------------------------------------------------
