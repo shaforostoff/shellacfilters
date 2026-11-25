@@ -19,6 +19,8 @@
  *  INITIAL KEY - an mp3's TKEY). Both must be there; otherwise no buttons.
  *  The keys are at A=440, or at A=435 where the recording year (ORIGINALDATE
  *  first, then DATE) makes that the likelier, by foo_bpm's own era table.
+ *
+ *  Each new track starts at 0 %: the speed is put back when one begins.
  * ======================================== */
 
 #include "stdafx.h"
@@ -315,7 +317,10 @@ public:
         return flag_on_playback_new_track | flag_on_playback_stop | flag_on_playback_edited;
     }
 
-    void on_playback_new_track(metadb_handle_ptr track) override { tell(track); }
+    void on_playback_new_track(metadb_handle_ptr track) override {
+        reset_speed();
+        tell(track);
+    }
     void on_playback_edited(metadb_handle_ptr track) override { tell(track); }
     void on_playback_stop(play_control::t_stop_reason reason) override {
         // Another track starting is followed by its new_track; keep the
@@ -332,6 +337,16 @@ public:
     void on_volume_change(float) override {}
 
 private:
+    //! Each track starts at its own speed, 0 %: a setting made for the last
+    //! one's key is not this one's. Only the speed; the ramp times stay, and
+    //! a Retune out of the chain stays out.
+    static void reset_speed() {
+        Params p;
+        if (!retune_preset::core_read(p) || p.percent == 0.0f) return;
+        p.percent = 0.0f;
+        retune_preset::core_write(p, false);
+    }
+
     static void tell(const metadb_handle_ptr & track) {
         std::vector<retune_element_instance *> live = g_live;
         for (size_t i = 0; i < live.size(); ++i) live[i]->onTrack(track);

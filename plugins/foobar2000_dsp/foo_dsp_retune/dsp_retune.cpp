@@ -11,6 +11,15 @@
  *  is the one place the held frames are played out, as though silence
  *  followed; a seek forgets them.
  *
+ *  Bar the speed: each new track starts at 0 %. The main window's element
+ *  puts the setting back to 0 when foobar2000 says a track has begun, but
+ *  that is when it is heard, a whole output buffer after this DSP made its
+ *  start - which would then have gone out at the old speed, with the glide
+ *  to 0 % heard seconds into it. So the DSP goes to 0 % itself at the first
+ *  chunk of another track, and keeps there until the next setting comes:
+ *  straight away after a seek (a track started by hand), with the usual
+ *  glide at a gapless join, where nothing may be dropped.
+ *
  *  A new setting arrives through apply_preset and glides in, so dragging the
  *  control in the main window bends the pitch the way a hand on the platter
  *  would rather than switching it.
@@ -103,6 +112,7 @@ public:
         const Params p = retune_preset::parse(preset);
         std::lock_guard<std::mutex> lock(m_lock);
         m_pending = p;
+        m_newTrack = false;
         return true;
     }
 
@@ -117,12 +127,27 @@ public:
 
         if (retune_output::active()) { standAside(true); return true; }
 
+        // Another track than the last chunk's: it starts at 0 %.
+        bool trackChanged = false;
+        {
+            const dsp_track_t track = get_cur_file();
+            if (track.is_valid()) {
+                trackChanged = m_track.is_valid() && track != m_track;
+                m_track = track;
+            }
+        }
+
         Params params;
         {
             std::lock_guard<std::mutex> lock(m_lock);
+            if (trackChanged) m_newTrack = true;
             params = m_pending;
+            if (m_newTrack) params.percent = 0.0f;
         }
         m_setting = retune::ratioOfPercent(params.percent);
+        // Nothing held yet - a seek has just been - so no glide is needed.
+        if (trackChanged && m_state == kRunning && m_channels != 0 && m_rs.fed() == 0.0)
+            m_rs.reset(m_setting);
 
         if (channels != m_channels || rate != m_rate
             || chunk->get_channel_config() != m_channelConfig)
@@ -205,6 +230,7 @@ public:
         {
             std::lock_guard<std::mutex> lock(m_lock);
             params = m_pending;
+            if (m_newTrack) params.percent = 0.0f;
         }
         m_setting = retune::ratioOfPercent(params.percent);
         if (resume) {
@@ -292,6 +318,9 @@ private:
 
     std::mutex m_lock;
     Params m_pending;   //!< written by apply_preset, read by on_chunk
+    bool   m_newTrack = false;  //!< at 0 % for a new track until the next preset
+
+    dsp_track_t m_track;        //!< the last chunk's, to see another begin
 
     Resampler                 m_rs;
     std::vector<audio_sample> m_out;
