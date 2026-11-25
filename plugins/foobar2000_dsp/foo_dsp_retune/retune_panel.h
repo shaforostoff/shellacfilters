@@ -20,6 +20,10 @@
  *  Where the host says so, a Stop button too - the turntable's stop and start,
  *  see retune_transport.h - with the ramp times in the context menu.
  *
+ *  And where the host hands it a key (setKeySteps), two buttons either side
+ *  of the slider that set the speed putting the track on the nearest key
+ *  below and the nearest above it: "Gm -3.72%" and "G#m +2.01%".
+ *
  *  Changes reach the host at most every 25 ms while a drag or a held key is
  *  under way, and at once when it ends.
  * ======================================== */
@@ -28,6 +32,8 @@
 #define FOO_DSP_RETUNE_PANEL_H
 
 #include <windows.h>
+
+#include "retune_core.h"
 
 namespace retune_panel {
 
@@ -94,6 +100,10 @@ public:
     void flushPush();        //!< anything held back by the throttle goes now
     void refreshTransport(); //!< the Stop / Start button's label and state
 
+    //! The two settings that put the playing track on a key, or none
+    //! (`have` false) for a track without a key and TUNING.
+    void setKeySteps(bool have, const retune::KeyStep & down, const retune::KeyStep & up);
+
 private:
     static LRESULT CALLBACK wndProc(HWND, UINT, WPARAM, LPARAM);
     static void transportChanged(void * ctx);
@@ -117,6 +127,7 @@ private:
     void step(int dir, bool fine, bool cents, bool coarse);
     void commitField(HWND edit);
     void contextMenu(POINT screen);
+    void refreshKeyButtons();
     void schedulePush();
 
     Host &   m_host;
@@ -125,6 +136,9 @@ private:
     HWND     m_editCents = NULL;
     HWND     m_button = NULL;
     HWND     m_transport = NULL;
+    HWND     m_keyDown = NULL, m_keyUp = NULL;  //!< onto the key below / above
+    bool     m_haveKeys = false;
+    float    m_keyDownPct = 0.0f, m_keyUpPct = 0.0f;
     bool     m_listening = false;
 
     float    m_value = 0.0f;

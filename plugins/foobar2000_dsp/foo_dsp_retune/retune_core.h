@@ -272,6 +272,46 @@ bool cancelPoint(const PositionLog & log, double rate, double fed, double latenc
                  double reportedSeconds, double bufferSeconds,
                  double & seekSeconds, double & speed);
 
+// ---------------------------------------------------------------------------
+// Onto a key
+//
+// A track tagged by foo_bpm carries its key (KEY, or the container's key slot)
+// and TUNING, the cents from A=440 its pitches sit at. Dm at -34 cents is a
+// D minor 34 cents flat; +34 cents of speed puts it on Dm, -66 cents on C#m.
+// Those two are the nearest keys either way, one a speed-up and one a
+// slow-down, and are what the panel offers.
+// ---------------------------------------------------------------------------
+
+//! A key name as taggers write it: a letter, an optional sharp or flat (#, b,
+//! or the Unicode signs) and an optional minor mark (m, min, minor; maj or
+//! major for major), case-insensitive past the letter; or Camelot (8A, 8B)
+//! or Open Key (1m, 1d). `root` is the pitch class, C = 0.
+bool parseKey(const char * utf8, int & root, bool & minor);
+
+//! TUNING: cents from A=440, a comma working as the point; a value in hertz
+//! ("432 Hz", or a bare number from 400 to 480) is taken as A at that pitch.
+//! False for anything else or past ±1200 cents.
+bool parseTuning(const char * utf8, double & centsOut);
+
+//! The name a key is written as here, the spelling foo_bpm uses: Db, Eb, F#,
+//! Ab, Bb majors; C#m, Ebm, F#m, G#m, Bbm minors.
+const char * keyName(int root, bool minor);
+
+//! One setting that lands the track on a key.
+struct KeyStep {
+    double cents = 0;       //!< the pitch change, from the track's own speed
+    double percent = 0;     //!< the same as the control's setting
+    int    root = 0;        //!< the key it lands on
+    bool   minor = false;
+};
+
+//! The nearest key above the track's pitch and the nearest below, as
+//! settings of the control. A step under half a cent counts as already there,
+//! so a track within half a cent of its key gets the semitone either side.
+//! False if either is out of the control's range, which only a TUNING far
+//! outside ±50 cents could make.
+bool keySteps(int root, bool minor, double tuningCents, KeyStep & up, KeyStep & down);
+
 } // namespace retune
 
 #endif // FOO_DSP_RETUNE_CORE_H

@@ -12,6 +12,11 @@
  *     of them whenever it changes, whoever changed it.
  *  3. When Retune is not in the chain the control is drawn dimmed with a
  *     button that puts it there; a move made meanwhile is kept for that.
+ *
+ *  The playing track's KEY and TUNING, as foo_bpm writes them, become the
+ *  two buttons onto the nearest key below and above (retune::keySteps). The
+ *  key is read from KEY first, then the container's key slot (INITIALKEY, or
+ *  INITIAL KEY - an mp3's TKEY). Both must be there; otherwise no buttons.
  * ======================================== */
 
 #include "stdafx.h"
@@ -38,6 +43,33 @@ GUID element_guid() {
 //! Every live element. Main thread only.
 std::vector<retune_element_instance *> g_live;
 
+//! The settings onto the nearest key either way for a track, from its tags.
+bool key_steps_of(const metadb_handle_ptr & track, retune::KeyStep & down, retune::KeyStep & up) {
+    if (!track.is_valid()) return false;
+    metadb_info_container::ptr info;
+    if (!track->get_info_ref(info) || !info.is_valid()) return false;
+    const file_info & fi = info->info();
+
+    double tuning = 0.0;
+    if (!retune::parseTuning(fi.meta_get("TUNING", 0), tuning)) return false;
+
+    static const char * const keyFields[] = { "KEY", "INITIALKEY", "INITIAL KEY" };
+    for (const char * field : keyFields) {
+        int root = 0;
+        bool minor = false;
+        if (retune::parseKey(fi.meta_get(field, 0), root, minor))
+            return retune::keySteps(root, minor, tuning, up, down);
+    }
+    return false;
+}
+
+//! The track playing now (or paused), if any.
+metadb_handle_ptr now_playing() {
+    metadb_handle_ptr track;
+    if (!playback_control::get()->get_now_playing(track)) track.release();
+    return track;
+}
+
 class retune_element_instance : public ui_element_instance,
                                 public retune_panel::Host {
 public:
@@ -51,6 +83,7 @@ public:
         RECT rc = { 0, 0, 0, 0 };
         m_panel.create(parent, rc, 0, m_params.percent);
         g_live.push_back(this);
+        onTrack(now_playing());
     }
 
     ~retune_element_instance() {
@@ -81,7 +114,8 @@ public:
         }
         ui_element_min_max_info info;
         info.m_min_width  = (t_uint32)MulDiv(200, dpi, 96);
-        info.m_min_height = (t_uint32)MulDiv(30,  dpi, 96);
+        // Room for the fields with the key buttons under them.
+        info.m_min_height = (t_uint32)MulDiv(58,  dpi, 96);
         return info;
     }
 
@@ -172,6 +206,13 @@ public:
         m_panel.refreshEngaged();
     }
 
+    //! A new track playing, its tags edited, or playback stopped (null).
+    void onTrack(const metadb_handle_ptr & track) {
+        retune::KeyStep down, up;
+        const bool have = key_steps_of(track, down, up);
+        m_panel.setKeySteps(have, down, up);
+    }
+
     void bumpFocus() {
         if (m_panel.wnd()) SetFocus(m_panel.wnd());
     }
@@ -225,7 +266,7 @@ public:
 
     bool get_popup_specs(ui_size & defSize, pfc::string_base & title) override {
         defSize.cx = 420;
-        defSize.cy = 60;
+        defSize.cy = 72;
         title = "Retune";
         return true;
     }
@@ -252,5 +293,38 @@ public:
 };
 
 static service_factory_single_t<retune_chain_watch> g_retune_chain_watch_factory;
+
+//! The track whose key the buttons are for: each new one, tags edited while
+//! it plays, and none once playback stops for good.
+class retune_key_watch : public play_callback_static {
+public:
+    unsigned get_flags() override {
+        return flag_on_playback_new_track | flag_on_playback_stop | flag_on_playback_edited;
+    }
+
+    void on_playback_new_track(metadb_handle_ptr track) override { tell(track); }
+    void on_playback_edited(metadb_handle_ptr track) override { tell(track); }
+    void on_playback_stop(play_control::t_stop_reason reason) override {
+        // Another track starting is followed by its new_track; keep the
+        // buttons meanwhile rather than flicker them.
+        if (reason != play_control::stop_reason_starting_another) tell(metadb_handle_ptr());
+    }
+
+    void on_playback_starting(play_control::t_track_command, bool) override {}
+    void on_playback_seek(double) override {}
+    void on_playback_pause(bool) override {}
+    void on_playback_dynamic_info(const file_info &) override {}
+    void on_playback_dynamic_info_track(const file_info &) override {}
+    void on_playback_time(double) override {}
+    void on_volume_change(float) override {}
+
+private:
+    static void tell(const metadb_handle_ptr & track) {
+        std::vector<retune_element_instance *> live = g_live;
+        for (size_t i = 0; i < live.size(); ++i) live[i]->onTrack(track);
+    }
+};
+
+static play_callback_static_factory_t<retune_key_watch> g_retune_key_watch_factory;
 
 } // anonymous namespace
