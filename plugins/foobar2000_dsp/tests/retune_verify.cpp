@@ -310,8 +310,19 @@ int main() {
 
         r.rampTo(0.0, 1.0, 1.0);
         const size_t before = out.size();
-        while (!r.stopped() && pos < N) feed(chunk);
+        double offCurve = 0;
+        while (!r.stopped() && pos < N) {
+            feed(chunk);
+            const double u = (double)(out.size() - before) / rate;
+            if (u < 1.0) {
+                const double d = fabs(r.speed() - retune::stopCurve(u));
+                if (d > offCurve) offCurve = d;
+            }
+        }
         const size_t rampOut = out.size() - before;
+        check(offCurve < 1e-6 && fabs(retune::stopCurve(0.28) - 0.5) < 0.01
+              && retune::stopCurve(0.5) < 0.33 && retune::stopCurve(0.9) > 0.02,
+              "the stop coasts: half speed at 28 % of its time, then lingers down low");
         check(r.stopped() && rampOut >= 44099 && rampOut <= 44101,
               "a 1 s stop is 1 s of output, then the resampler is stopped");
         double tail = 0;
@@ -327,22 +338,29 @@ int main() {
         r.drain(out);
         check(!r.ramping() && r.speed() == 1.0, "a 0.5 s start lands exactly on full speed");
 
-        // Down takes half its length in input, up half of its: everything
-        // else is one frame out per frame in. So nothing skipped, nothing
-        // played twice.
-        const double want = (double)N + 0.5 * rate + 0.25 * rate;
-        check(fabs((double)out.size() - want) <= 3.0,
-              "every input frame played: N + 0.75 s out, the stop and start included");
+        // The stop takes the area under its curve in input, the start the
+        // area under its own: everything else is one frame out per frame in.
+        // So nothing skipped, nothing played twice.
+        const double k = retune::kRampCurve, c = 1.0 / (exp(k) - 1.0);
+        const double stopIn  = (1.0 + c) * (1.0 - exp(-k)) / k - c;
+        const double startIn = (1.0 - (1.0 - exp(-k)) / k) / (1.0 - exp(-k));
+        const double want = (double)N + (1.0 - stopIn) * rate + (1.0 - startIn) * 0.5 * rate;
+        char what[128];
+        snprintf(what, sizeof(what), "every input frame played: N + %.3f s out, the stop and start included",
+                 (want - N) / rate);
+        check(fabs((double)out.size() - want) <= 4.0, what);
 
+        // Up to the drained tail, where the test tone itself stops dead.
         double maxStep = 0;
-        for (size_t i = 1; i < out.size(); ++i) {
+        const size_t upTo = out.size() - (size_t)Resampler::maxHalfWidth() - 2;
+        for (size_t i = 1; i < upTo; ++i) {
             const double d = fabs((double)out[i] - out[i - 1]);
             if (d > maxStep) maxStep = d;
         }
         check(maxStep <= 0.5 * 2 * kPi * f / rate * 1.02, "no click anywhere: stop, silence, start");
     }
     {
-        // Cancelled a third of the way down: back up from where it got to.
+        // Cancelled 30 % of the way into the stop: back up from where it got to.
         const double rate = 44100, f = 440;
         const std::vector<float> in = sine(44100 * 3, 1, f, rate);
         Resampler r;
@@ -354,7 +372,7 @@ int main() {
         const size_t from = out.size();
         while (out.size() - from < 13230) { r.process(&in[pos], 64, out); pos += 64; }
         const double reached = r.speed();
-        r.rampTo(1.0, 0.7 * (1.0 - reached), 1.0);
+        r.rampTo(1.0, 0.7, 1.0);
         bool everStopped = false;
         while (pos + 64 <= in.size()) {
             r.process(&in[pos], 64, out); pos += 64;
@@ -368,7 +386,8 @@ int main() {
         char what[128];
         snprintf(what, sizeof(what), "cancelled at %.0f %% speed: back up without stopping or a click",
                  reached * 100);
-        check(!everStopped && reached > 0.6 && reached < 0.75 && r.speed() == 1.0
+        const double expect = retune::stopCurve(13230.0 / 44100.0);
+        check(!everStopped && fabs(reached - expect) < 0.01 && r.speed() == 1.0
               && maxStep <= 0.5 * 2 * kPi * f / rate * 1.02, what);
     }
 
@@ -448,7 +467,7 @@ int main() {
         const std::vector<float> in = sine(44100 * 2, 1, 440, rate);
         Resampler r;
         r.configure(1, rate, 1.0);
-        r.startFrom(0.6, 1.0, 0.4 * 0.7);
+        r.startFrom(0.6, 1.0, 0.7);
         const bool begins = r.ramping() && r.speed() == 0.6;
         std::vector<float> out;
         size_t pos = 0;

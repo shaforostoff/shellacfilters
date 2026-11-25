@@ -33,12 +33,13 @@ Params parse(const dsp_preset & in) {
             dsp_preset_parser parser(in);
             t_uint32 ver = 0;
             parser >> ver;
-            if (ver == 1u || ver == 2u) {
+            if (ver >= 1u && ver <= 3u) {
                 // Into a scratch copy, so a stream that runs out half way
                 // leaves the defaults rather than half a setting.
                 Params tmp = Params::defaults();
                 parser >> tmp.percent;
-                if (ver == 2u) parser >> tmp.stopSeconds >> tmp.startSeconds;
+                if (ver >= 2u) parser >> tmp.stopSeconds >> tmp.startSeconds;
+                if (ver == 2u) tmp.stopSeconds = Params::defaults().stopSeconds;
                 p = tmp;
             }
         } catch (...) {

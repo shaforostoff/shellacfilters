@@ -154,6 +154,42 @@ bool flushedStart() {
     return true;
 }
 
+//! The button with nothing playing: a start from a standstill. Stopped, play
+//! begins and the DSP - made afresh or flushed for it - spins up from 0.
+//! Paused by hand, the buffer still holds music that would play at full speed
+//! before any spin-up, so it seeks to where it paused first, which empties
+//! it; a stream that cannot seek just carries on.
+void startFromStandstill() {
+    playback_control::ptr pc = playback_control::get();
+    const bool paused = pc->is_playing() && pc->is_paused();
+    double seekTo = -1.0;
+    if (paused) {
+        if (!pc->playback_can_seek()) { pc->pause(false); return; }
+        const double reported = pc->playback_get_position();
+        seekTo = reported;
+        std::lock_guard<std::mutex> lock(g_logLock);
+        double heard = reported, speed = 0.0;
+        if (g_logOwner != nullptr
+            && retune::cancelPoint(g_log, g_logRate, g_logFed, g_logLatency,
+                                   reported, bufferSeconds(), heard, speed))
+            seekTo = heard;
+    }
+    {
+        std::lock_guard<std::mutex> lock(g_logLock);
+        g_resumePending = true;
+        g_resumeSeq = seqOf(g_cmd.load()) + 1;
+        g_resumeSpeed = 0.0;
+        g_resumeUntil = now() + 10.0;   // a stream can take a while to open
+    }
+    issue(false);
+    if (paused) {
+        pc->playback_seek(seekTo);
+        pc->pause(false);
+    } else {
+        pc->start();
+    }
+}
+
 } // anonymous namespace
 
 uint32_t command() { return g_cmd.load(std::memory_order_acquire); }
@@ -194,19 +230,19 @@ bool takeResume(double & speed) {
     return true;
 }
 
-bool stopping() { return g_stopping; }
-
-bool available() {
+bool stopping() {
     if (g_stopping) return true;
     playback_control::ptr pc = playback_control::get();
-    return pc->is_playing() && !pc->is_paused();
+    return !pc->is_playing() || pc->is_paused();
 }
+
+bool available() { return true; }
 
 void toggle() {
     playback_control::ptr pc = playback_control::get();
     if (!g_stopping) {
-        if (!pc->is_playing() || pc->is_paused()) return;
-        issue(true);
+        if (pc->is_playing() && !pc->is_paused()) issue(true);
+        else startFromStandstill();
     } else {
         if (!flushedStart()) issue(false);
         // Paused by the stop, or by hand during it: either way the start is

@@ -15,8 +15,10 @@ namespace retune_preset {
 GUID guid();
 
 //! 2 added the stop and start times; a version 1 preset reads with the
-//! default times.
-enum { version = 2 };
+//! default times. 3 is the same layout once the ramps became curves and the
+//! stop's default went from 1 s to 3: a version 2 stop time is the old default
+//! as often as not, so it reads as the new one, keeping only the start time.
+enum { version = 3 };
 
 void make(const retune::Params & params, dsp_preset & out);
 
