@@ -1,0 +1,790 @@
+/* ========================================
+ *  foo_dsp_retune - the speed control, Windows
+ *
+ *  See retune_panel.h for what it does. Plain Win32 and GDI, like the rest of
+ *  this tree's dialogs: no ATL, WTL or libPPUI.
+ * ======================================== */
+
+#include "stdafx.h"
+
+#include "retune_panel.h"
+#include "retune_core.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+#include <wchar.h>
+
+// The module this code is linked into, for RegisterClassExW and
+// CreateWindowExW; see foo_dsp_paraeq/paraeq_editor.cpp.
+extern "C" IMAGE_DOS_HEADER __ImageBase;
+
+namespace retune_panel {
+
+namespace {
+
+inline HINSTANCE thisModule() { return (HINSTANCE)&__ImageBase; }
+
+const wchar_t * const kClassName = L"foo_dsp_retune_panel";
+const UINT_PTR kTimerPush = 1;
+const DWORD kPushIntervalMs = 25;
+const int kIdButton = 100;
+
+bool g_classRegistered = false;
+
+COLORREF blend(COLORREF a, COLORREF b, double t) {
+    const int r = (int)(GetRValue(a) + (GetRValue(b) - GetRValue(a)) * t + 0.5);
+    const int g = (int)(GetGValue(a) + (GetGValue(b) - GetGValue(a)) * t + 0.5);
+    const int bl = (int)(GetBValue(a) + (GetBValue(b) - GetBValue(a)) * t + 0.5);
+    return RGB(r, g, bl);
+}
+
+void fillRect(HDC dc, const RECT & r, COLORREF c) {
+    SetBkColor(dc, c);
+    ExtTextOutW(dc, 0, 0, ETO_OPAQUE, &r, NULL, 0, NULL);
+}
+
+void frameRect(HDC dc, const RECT & r, COLORREF c) {
+    RECT e;
+    e = r; e.bottom = e.top + 1;    fillRect(dc, e, c);
+    e = r; e.top = e.bottom - 1;    fillRect(dc, e, c);
+    e = r; e.right = e.left + 1;    fillRect(dc, e, c);
+    e = r; e.left = e.right - 1;    fillRect(dc, e, c);
+}
+
+SIZE textSize(HDC dc, const wchar_t * s) {
+    SIZE sz = { 0, 0 };
+    GetTextExtentPoint32W(dc, s, (int)wcslen(s), &sz);
+    return sz;
+}
+
+void formatPercent(double v, wchar_t * out, size_t n) {
+    if (fabs(v) < 0.005) _snwprintf_s(out, n, _TRUNCATE, L"0.00");
+    else                 _snwprintf_s(out, n, _TRUNCATE, L"%+.2f", v);
+}
+
+void formatCents(double v, wchar_t * out, size_t n) {
+    const double c = retune::centsOfPercent(v);
+    if (fabs(c) < 0.05) _snwprintf_s(out, n, _TRUNCATE, L"0.0");
+    else                _snwprintf_s(out, n, _TRUNCATE, L"%+.1f", c);
+}
+
+double clampValue(double v) {
+    retune::Params p;
+    p.percent = (float)v;
+    p.sanitize();
+    return p.percent;
+}
+
+bool shiftDown() { return (GetKeyState(VK_SHIFT) & 0x8000) != 0; }
+bool ctrlDown()  { return (GetKeyState(VK_CONTROL) & 0x8000) != 0; }
+
+const wchar_t * const kButtonText = L"Add to DSP chain";
+
+} // anonymous namespace
+
+// ---------------------------------------------------------------------------
+// Typed input
+// ---------------------------------------------------------------------------
+
+bool parseValue(const wchar_t * text, bool centsField, double & percentOut) {
+    if (text == NULL) return false;
+    char utf8[192];
+    if (WideCharToMultiByte(CP_UTF8, 0, text, -1, utf8, (int)sizeof(utf8), NULL, NULL) <= 0)
+        return false;
+    return retune::parseValue(utf8, centsField, percentOut);
+}
+
+// ---------------------------------------------------------------------------
+// Lifetime
+// ---------------------------------------------------------------------------
+
+Panel::Panel(Host & host) : m_host(host) {}
+
+Panel::~Panel() {
+    if (m_wnd) DestroyWindow(m_wnd);
+    if (m_brBack) DeleteObject(m_brBack);
+}
+
+HWND Panel::create(HWND parent, const RECT & rc, int id, float percent) {
+    if (!g_classRegistered) {
+        WNDCLASSEXW wc;
+        memset(&wc, 0, sizeof(wc));
+        wc.cbSize        = sizeof(wc);
+        wc.style         = CS_DBLCLKS;
+        wc.lpfnWndProc   = &Panel::wndProc;
+        wc.hInstance     = thisModule();
+        wc.hCursor       = LoadCursor(NULL, IDC_ARROW);
+        wc.lpszClassName = kClassName;
+        g_classRegistered = (RegisterClassExW(&wc) != 0)
+                         || GetLastError() == ERROR_CLASS_ALREADY_EXISTS;
+        if (!g_classRegistered) return NULL;
+    }
+
+    retune::Params p; p.percent = percent; p.sanitize();
+    m_value = p.percent;
+    m_engaged = m_host.panelEngaged();
+
+    {
+        const HDC dc = GetDC(NULL);
+        if (dc) {
+            const int y = GetDeviceCaps(dc, LOGPIXELSY);
+            if (y > 0) m_dpi = y;
+            ReleaseDC(NULL, dc);
+        }
+    }
+
+    // CONTROLPARENT so Tab in a dialog walks into the two fields.
+    m_wnd = CreateWindowExW(WS_EX_CONTROLPARENT, kClassName, L"Retune",
+                            WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_CLIPCHILDREN,
+                            rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top,
+                            parent, (HMENU)(INT_PTR)id, thisModule(), this);
+    if (m_wnd == NULL) return NULL;
+
+    const DWORD editStyle = WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_RIGHT | ES_AUTOHSCROLL;
+    m_editPct   = CreateWindowExW(0, L"EDIT", L"", editStyle, 0, 0, 0, 0,
+                                  m_wnd, NULL, thisModule(), NULL);
+    m_editCents = CreateWindowExW(0, L"EDIT", L"", editStyle, 0, 0, 0, 0,
+                                  m_wnd, NULL, thisModule(), NULL);
+    m_button    = CreateWindowExW(0, L"BUTTON", kButtonText,
+                                  WS_CHILD | WS_TABSTOP | BS_PUSHBUTTON, 0, 0, 0, 0,
+                                  m_wnd, (HMENU)(INT_PTR)kIdButton, thisModule(), NULL);
+    if (m_editPct)   SetWindowSubclass(m_editPct,   &Panel::editProc, 1, (DWORD_PTR)this);
+    if (m_editCents) SetWindowSubclass(m_editCents, &Panel::editProc, 2, (DWORD_PTR)this);
+    if (m_editPct)   SendMessageW(m_editPct,   EM_SETLIMITTEXT, 24, 0);
+    if (m_editCents) SendMessageW(m_editCents, EM_SETLIMITTEXT, 24, 0);
+
+    theme();
+    refreshEditMode();
+    layout();
+    updateFields(true);
+    return m_wnd;
+}
+
+// ---------------------------------------------------------------------------
+// From outside
+// ---------------------------------------------------------------------------
+
+void Panel::setPercent(float percent) {
+    if (m_dragging) return;
+    const float v = (float)clampValue(percent);
+    if (v == m_value) return;
+    m_value = v;
+    updateFields(false);
+    if (m_wnd) InvalidateRect(m_wnd, NULL, FALSE);
+}
+
+void Panel::refreshTheme() {
+    theme();
+    layout();
+    if (m_wnd) InvalidateRect(m_wnd, NULL, TRUE);
+}
+
+void Panel::refreshEngaged() {
+    const bool now = m_host.panelEngaged();
+    if (now == m_engaged) return;
+    m_engaged = now;
+    layout();
+    if (m_wnd) InvalidateRect(m_wnd, NULL, TRUE);
+}
+
+void Panel::refreshEditMode() {
+    const bool on = editable();
+    if (m_editPct)   EnableWindow(m_editPct, on);
+    if (m_editCents) EnableWindow(m_editCents, on);
+    if (m_button)    EnableWindow(m_button, on);
+    if (m_wnd) InvalidateRect(m_wnd, NULL, TRUE);
+}
+
+void Panel::flushPush() {
+    if (m_timer && m_wnd) KillTimer(m_wnd, kTimerPush);
+    m_timer = false;
+    if (!m_dirty) return;
+    m_dirty = false;
+    m_lastPush = GetTickCount();
+    m_host.panelChanged(m_value);
+}
+
+void Panel::schedulePush() {
+    const DWORD since = GetTickCount() - m_lastPush;
+    if (since >= kPushIntervalMs) {
+        flushPush();
+    } else if (!m_timer) {
+        m_timer = m_wnd && SetTimer(m_wnd, kTimerPush, kPushIntervalMs - since, NULL) != 0;
+        if (!m_timer) flushPush();
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Value
+// ---------------------------------------------------------------------------
+
+bool Panel::editable() const { return !m_host.panelLayoutEditMode(); }
+
+void Panel::setValue(double v, bool push) {
+    const float nv = (float)clampValue(v);
+    if (nv == m_value) return;
+    m_value = nv;
+    updateFields(false);
+    if (m_wnd) InvalidateRect(m_wnd, NULL, FALSE);
+    if (push) { m_dirty = true; schedulePush(); }
+}
+
+void Panel::step(int dir, bool fine, bool cents, bool coarse) {
+    double v = m_value;
+    if (cents) {
+        const double c = retune::centsOfPercent(v);
+        const double nc = dir > 0 ? floor(c + 1e-6) + 1.0 : ceil(c - 1e-6) - 1.0;
+        v = retune::percentOfCents(nc);
+    } else {
+        const double s = coarse ? 1.0 : (fine ? 0.01 : 0.1);
+        const double k = v / s;
+        const double nk = dir > 0 ? floor(k + 1e-6) + 1.0 : ceil(k - 1e-6) - 1.0;
+        v = nk * s;
+    }
+    setValue(v, true);
+}
+
+void Panel::updateFields(bool force) {
+    wchar_t buf[32], cur[32];
+    const HWND focus = GetFocus();
+    if (m_editPct && (force || focus != m_editPct)) {
+        formatPercent(m_value, buf, 32);
+        GetWindowTextW(m_editPct, cur, 32);
+        if (wcscmp(buf, cur) != 0) SetWindowTextW(m_editPct, buf);
+    }
+    if (m_editCents && (force || focus != m_editCents)) {
+        formatCents(m_value, buf, 32);
+        GetWindowTextW(m_editCents, cur, 32);
+        if (wcscmp(buf, cur) != 0) SetWindowTextW(m_editCents, buf);
+    }
+}
+
+void Panel::commitField(HWND edit) {
+    wchar_t text[64];
+    GetWindowTextW(edit, text, 64);
+    double v = 0.0;
+    if (parseValue(text, edit == m_editCents, v)) {
+        setValue(v, true);
+        flushPush();
+    }
+    // Either way the field shows the setting as it now stands: clamped,
+    // rounded, or put back if what was typed was not a number.
+    updateFields(true);
+}
+
+// ---------------------------------------------------------------------------
+// Theme and geometry
+// ---------------------------------------------------------------------------
+
+int Panel::scale(int px) const { return MulDiv(px, m_dpi, 96); }
+
+void Panel::theme() {
+    if (!m_host.panelColor(kColorBackground, m_colBack)) m_colBack = GetSysColor(COLOR_WINDOW);
+    if (!m_host.panelColor(kColorText, m_colText))       m_colText = GetSysColor(COLOR_WINDOWTEXT);
+    if (!m_host.panelColor(kColorSelection, m_colSel))   m_colSel  = GetSysColor(COLOR_HIGHLIGHT);
+    if (m_colSel == m_colBack) m_colSel = m_colText;
+    m_colDim   = blend(m_colBack, m_colText, 0.50);
+    m_colTrack = blend(m_colBack, m_colText, 0.22);
+
+    if (m_brBack) DeleteObject(m_brBack);
+    m_brBack = CreateSolidBrush(m_colBack);
+
+    m_font = m_host.panelFont();
+    if (m_font == NULL) m_font = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+    if (m_editPct)   SendMessageW(m_editPct,   WM_SETFONT, (WPARAM)m_font, TRUE);
+    if (m_editCents) SendMessageW(m_editCents, WM_SETFONT, (WPARAM)m_font, TRUE);
+    if (m_button)    SendMessageW(m_button,    WM_SETFONT, (WPARAM)m_font, TRUE);
+}
+
+void Panel::layout() {
+    if (m_wnd == NULL) return;
+    RECT client;
+    GetClientRect(m_wnd, &client);
+    const int W = client.right, H = client.bottom;
+
+    SIZE szPct, szCents, szUP, szUC, szBtn;
+    int th = 14;
+    {
+        const HDC dc = GetDC(m_wnd);
+        const HGDIOBJ old = SelectObject(dc, m_font);
+        szPct   = textSize(dc, L"-20.00");
+        szCents = textSize(dc, L"-386.3");
+        szUP    = textSize(dc, L"%");
+        szUC    = textSize(dc, L"cents");
+        szBtn   = textSize(dc, kButtonText);
+        TEXTMETRICW tm;
+        if (GetTextMetricsW(dc, &tm)) th = tm.tmHeight;
+        SelectObject(dc, old);
+        ReleaseDC(m_wnd, dc);
+    }
+
+    const int m = scale(8), gap = scale(4), sep = scale(12);
+    const int boxH = th + scale(8);
+    const int boxPctW = szPct.cx + scale(14), boxCentsW = szCents.cx + scale(14);
+    const int blockW = boxPctW + gap + szUP.cx + sep + boxCentsW + gap + szUC.cx;
+    const int btnW = m_engaged ? 0 : szBtn.cx + scale(20);
+    const int btnH = boxH;
+    m_thumbR = scale(7);
+
+    const int rowNeed = blockW + (btnW ? btnW + sep : 0) + sep + scale(120);
+    const bool oneRow = (W - 2 * m >= rowNeed) || (H < boxH + 2 * m_thumbR + 3 * m);
+
+    int blockX, blockY, btnX = 0, btnY = 0, trackL, trackR, trackCy;
+    if (oneRow) {
+        const int cy = H / 2;
+        blockX = W - m - blockW;
+        blockY = cy - boxH / 2;
+        btnX = blockX - sep - btnW;
+        btnY = cy - btnH / 2;
+        trackL = m;
+        trackR = (btnW ? btnX : blockX) - sep;
+        trackCy = cy;
+    } else {
+        blockX = m;
+        blockY = m;
+        btnX = W - m - btnW;
+        btnY = m;
+        trackL = m;
+        trackR = W - m;
+        const int top = m + boxH;
+        trackCy = top + (H - top) / 2;
+    }
+
+    m_track.left   = trackL + m_thumbR;
+    m_track.right  = trackR - m_thumbR;
+    if (m_track.right <= m_track.left) m_track.right = m_track.left + 1;
+    m_track.top    = trackCy - m_thumbR;
+    m_track.bottom = trackCy + m_thumbR;
+
+    SetRect(&m_pctBox, blockX, blockY, blockX + boxPctW, blockY + boxH);
+    m_pctUnit.x = m_pctBox.right + gap;
+    m_pctUnit.y = blockY + (boxH - th) / 2;
+    const int cx = m_pctUnit.x + szUP.cx + sep;
+    SetRect(&m_centsBox, cx, blockY, cx + boxCentsW, blockY + boxH);
+    m_centsUnit.x = m_centsBox.right + gap;
+    m_centsUnit.y = m_pctUnit.y;
+
+    const int inX = scale(5), inY = (boxH - th) / 2;
+    if (m_editPct)
+        MoveWindow(m_editPct, m_pctBox.left + inX, m_pctBox.top + inY,
+                   boxPctW - 2 * inX, th, TRUE);
+    if (m_editCents)
+        MoveWindow(m_editCents, m_centsBox.left + inX, m_centsBox.top + inY,
+                   boxCentsW - 2 * inX, th, TRUE);
+    if (m_button) {
+        if (btnW) {
+            MoveWindow(m_button, btnX, btnY, btnW, btnH, TRUE);
+            ShowWindow(m_button, SW_SHOWNA);
+        } else {
+            ShowWindow(m_button, SW_HIDE);
+        }
+    }
+}
+
+int Panel::valueToX(double v) const {
+    const double t = (v - retune::kMinPercent) / (retune::kMaxPercent - retune::kMinPercent);
+    return m_track.left + (int)floor(t * (m_track.right - m_track.left) + 0.5);
+}
+
+double Panel::unitsPerPixel() const {
+    const int w = m_track.right - m_track.left;
+    return (retune::kMaxPercent - retune::kMinPercent) / (w > 0 ? w : 1);
+}
+
+bool Panel::onThumb(POINT pt) const {
+    const int cx = valueToX(m_value);
+    const int cy = (m_track.top + m_track.bottom) / 2;
+    const int r = m_thumbR + scale(2);
+    return abs(pt.x - cx) <= r && abs(pt.y - cy) <= r;
+}
+
+void Panel::paint(HDC target, const RECT & client) {
+    const int W = client.right, H = client.bottom;
+    if (W <= 0 || H <= 0) return;
+
+    const HDC dc = CreateCompatibleDC(target);
+    const HBITMAP bmp = CreateCompatibleBitmap(target, W, H);
+    const HGDIOBJ oldBmp = SelectObject(dc, bmp);
+    const HGDIOBJ oldFont = SelectObject(dc, m_font);
+
+    fillRect(dc, client, m_colBack);
+
+    const bool live = m_engaged;
+    const COLORREF ink  = live ? m_colText : m_colDim;
+    const COLORREF fill = live ? m_colSel : blend(m_colBack, m_colSel, 0.45);
+    const HWND focus = GetFocus();
+
+    // Field frames and units.
+    frameRect(dc, m_pctBox,   focus == m_editPct   ? m_colSel : blend(m_colBack, m_colText, 0.35));
+    frameRect(dc, m_centsBox, focus == m_editCents ? m_colSel : blend(m_colBack, m_colText, 0.35));
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, m_colDim);
+    TextOutW(dc, m_pctUnit.x, m_pctUnit.y, L"%", 1);
+    TextOutW(dc, m_centsUnit.x, m_centsUnit.y, L"cents", 5);
+
+    // Track.
+    const int cy = (m_track.top + m_track.bottom) / 2;
+    const int t = scale(3) > 2 ? scale(3) : 2;
+    RECT line = { m_track.left, cy - t / 2, m_track.right, cy - t / 2 + t };
+    fillRect(dc, line, m_colTrack);
+
+    for (int p = (int)retune::kMinPercent; p <= (int)retune::kMaxPercent; p += 5) {
+        const int x = valueToX(p);
+        const int len = (p == 0) ? scale(7) : scale(4);
+        RECT tick = { x, cy + t, x + 1, cy + t + len };
+        if (p == 0) tick.top = cy - t - len;
+        fillRect(dc, tick, p == 0 ? m_colDim : m_colTrack);
+    }
+
+    const int x0 = valueToX(0.0), xv = valueToX(m_value);
+    if (xv != x0) {
+        RECT f = { x0 < xv ? x0 : xv, line.top, x0 < xv ? xv : x0, line.bottom };
+        fillRect(dc, f, fill);
+    }
+
+    // Thumb, ringed in the selection colour while it has the keyboard.
+    {
+        const int r = m_thumbR;
+        const bool ring = (focus == m_wnd) && editable();
+        const HPEN pen = CreatePen(PS_SOLID, ring ? scale(2) : 1, ring ? m_colSel : m_colBack);
+        const HBRUSH br = CreateSolidBrush(m_dragging ? fill : ink);
+        const HGDIOBJ op = SelectObject(dc, pen);
+        const HGDIOBJ ob = SelectObject(dc, br);
+        Ellipse(dc, xv - r, cy - r, xv + r + 1, cy + r + 1);
+        SelectObject(dc, op);
+        SelectObject(dc, ob);
+        DeleteObject(pen);
+        DeleteObject(br);
+    }
+
+    BitBlt(target, 0, 0, W, H, dc, 0, 0, SRCCOPY);
+    SelectObject(dc, oldFont);
+    SelectObject(dc, oldBmp);
+    DeleteObject(bmp);
+    DeleteDC(dc);
+}
+
+// ---------------------------------------------------------------------------
+// Context menu
+// ---------------------------------------------------------------------------
+
+void Panel::contextMenu(POINT screen) {
+    enum { kReset = 1, kAdd, kRemove, kSemiUp, kSemiDown };
+    const HMENU menu = CreatePopupMenu();
+    if (menu == NULL) return;
+    AppendMenuW(menu, MF_STRING, kReset, L"Reset to 0 %\tHome");
+    AppendMenuW(menu, MF_STRING, kSemiUp,   L"Up a semitone (+100 cents)");
+    AppendMenuW(menu, MF_STRING, kSemiDown, L"Down a semitone (-100 cents)");
+    if (!m_engaged) {
+        AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
+        AppendMenuW(menu, MF_STRING, kAdd, kButtonText);
+    } else if (m_host.panelCanRemove()) {
+        AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
+        AppendMenuW(menu, MF_STRING, kRemove, L"Remove from DSP chain");
+    }
+    const int cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY,
+                                   screen.x, screen.y, 0, m_wnd, NULL);
+    DestroyMenu(menu);
+
+    switch (cmd) {
+    case kReset: setValue(0.0, true); flushPush(); break;
+    case kSemiUp:
+    case kSemiDown: {
+        const double c = retune::centsOfPercent(m_value) + (cmd == kSemiUp ? 100.0 : -100.0);
+        setValue(retune::percentOfCents(c), true);
+        flushPush();
+        break;
+    }
+    case kAdd:    flushPush(); m_host.panelEngage(); refreshEngaged(); break;
+    case kRemove: flushPush(); m_host.panelRemove(); refreshEngaged(); break;
+    default: break;
+    }
+    updateFields(true);
+}
+
+// ---------------------------------------------------------------------------
+// Messages
+// ---------------------------------------------------------------------------
+
+LRESULT CALLBACK Panel::wndProc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
+    Panel * self = (Panel *)GetWindowLongPtrW(wnd, GWLP_USERDATA);
+    if (msg == WM_NCCREATE) {
+        const CREATESTRUCTW * cs = (const CREATESTRUCTW *)lp;
+        self = (Panel *)cs->lpCreateParams;
+        SetWindowLongPtrW(wnd, GWLP_USERDATA, (LONG_PTR)self);
+        if (self) self->m_wnd = wnd;
+    }
+    if (self == NULL) return DefWindowProcW(wnd, msg, wp, lp);
+    const LRESULT r = self->handle(msg, wp, lp);
+    if (msg == WM_NCDESTROY) {
+        SetWindowLongPtrW(wnd, GWLP_USERDATA, 0);
+        self->m_wnd = NULL;
+        self->m_editPct = self->m_editCents = self->m_button = NULL;
+    }
+    return r;
+}
+
+LRESULT Panel::handle(UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+    case WM_SIZE:
+        layout();
+        InvalidateRect(m_wnd, NULL, FALSE);
+        return 0;
+
+    case WM_ERASEBKGND:
+        return 1;
+
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        const HDC dc = BeginPaint(m_wnd, &ps);
+        if (dc) {
+            RECT client;
+            GetClientRect(m_wnd, &client);
+            paint(dc, client);
+            EndPaint(m_wnd, &ps);
+        }
+        return 0;
+    }
+
+    case WM_CTLCOLOREDIT:
+    case WM_CTLCOLORSTATIC: {
+        const HDC dc = (HDC)wp;
+        SetTextColor(dc, (m_engaged && editable()) ? m_colText : m_colDim);
+        SetBkColor(dc, m_colBack);
+        return (LRESULT)m_brBack;
+    }
+
+    case WM_CTLCOLORBTN:
+        SetBkColor((HDC)wp, m_colBack);
+        return (LRESULT)m_brBack;
+
+    case WM_COMMAND:
+        if (LOWORD(wp) == kIdButton && HIWORD(wp) == BN_CLICKED) {
+            flushPush();
+            m_host.panelEngage();
+            refreshEngaged();
+            SetFocus(m_wnd);
+            return 0;
+        }
+        break;
+
+    case WM_TIMER:
+        if (wp == kTimerPush) { m_timer = false; KillTimer(m_wnd, kTimerPush); flushPush(); return 0; }
+        break;
+
+    case WM_GETDLGCODE:
+        return DLGC_WANTARROWS;
+
+    case WM_SETFOCUS:
+    case WM_KILLFOCUS:
+        InvalidateRect(m_wnd, NULL, FALSE);
+        return 0;
+
+    case WM_LBUTTONDOWN: {
+        if (!editable()) break;
+        SetFocus(m_wnd);
+        const POINT pt = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
+        const int slop = scale(6);
+        const bool inTrack = pt.y >= m_track.top - slop && pt.y <= m_track.bottom + slop
+                          && pt.x >= m_track.left - m_thumbR - slop
+                          && pt.x <= m_track.right + m_thumbR + slop;
+        if (!inTrack) return 0;
+        if (ctrlDown()) { setValue(0.0, true); flushPush(); return 0; }
+        if (!onThumb(pt)) {
+            double v = retune::kMinPercent + (pt.x - m_track.left) * unitsPerPixel();
+            v = clampValue(v);
+            m_raw = v;
+            if (fabs(v) < scale(4) * unitsPerPixel()) v = 0.0;
+            setValue(floor(v * 100.0 + 0.5) / 100.0, true);
+        } else {
+            m_raw = m_value;
+        }
+        m_dragging = true;
+        m_lastX = pt.x;
+        SetCapture(m_wnd);
+        InvalidateRect(m_wnd, NULL, FALSE);
+        return 0;
+    }
+
+    case WM_LBUTTONDBLCLK: {
+        if (!editable()) break;
+        const POINT pt = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
+        if (pt.y >= m_track.top - scale(6) && pt.y <= m_track.bottom + scale(6)) {
+            setValue(0.0, true);
+            flushPush();
+        }
+        return 0;
+    }
+
+    case WM_MOUSEMOVE:
+        if (m_dragging) {
+            const int x = GET_X_LPARAM(lp);
+            const bool fine = shiftDown();
+            m_raw += (x - m_lastX) * unitsPerPixel() * (fine ? 0.1 : 1.0);
+            m_raw = clampValue(m_raw);
+            m_lastX = x;
+            double v = m_raw;
+            if (!fine && fabs(v) < scale(4) * unitsPerPixel()) v = 0.0;
+            setValue(floor(v * 100.0 + 0.5) / 100.0, true);
+            return 0;
+        }
+        break;
+
+    case WM_LBUTTONUP:
+        if (m_dragging) ReleaseCapture();
+        return 0;
+
+    case WM_CAPTURECHANGED:
+        if (m_dragging) {
+            m_dragging = false;
+            flushPush();
+            InvalidateRect(m_wnd, NULL, FALSE);
+        }
+        return 0;
+
+    case WM_MOUSEWHEEL: {
+        if (!editable()) break;
+        static int s_accum = 0;
+        s_accum += GET_WHEEL_DELTA_WPARAM(wp);
+        while (s_accum >= WHEEL_DELTA)  { step(+1, shiftDown(), ctrlDown(), false); s_accum -= WHEEL_DELTA; }
+        while (s_accum <= -WHEEL_DELTA) { step(-1, shiftDown(), ctrlDown(), false); s_accum += WHEEL_DELTA; }
+        return 0;
+    }
+
+    case WM_CONTEXTMENU: {
+        if (!editable()) break;     // the layout editor's own menu, via the parent
+        POINT pt = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
+        if (pt.x == -1 && pt.y == -1) {
+            pt.x = valueToX(m_value);
+            pt.y = m_track.bottom;
+            ClientToScreen(m_wnd, &pt);
+        }
+        contextMenu(pt);
+        return 0;
+    }
+
+    case WM_KEYDOWN: {
+        if (!editable()) break;
+        switch (wp) {
+        case VK_LEFT:  case VK_DOWN: step(-1, shiftDown(), ctrlDown(), false); return 0;
+        case VK_RIGHT: case VK_UP:   step(+1, shiftDown(), ctrlDown(), false); return 0;
+        case VK_PRIOR: step(+1, false, false, true); return 0;
+        case VK_NEXT:  step(-1, false, false, true); return 0;
+        case VK_HOME:  setValue(0.0, true); flushPush(); return 0;
+        default: break;
+        }
+        break;
+    }
+
+    case WM_KEYUP:
+        flushPush();
+        break;
+
+    case WM_DESTROY:
+        if (m_timer) KillTimer(m_wnd, kTimerPush);
+        m_timer = false;
+        flushPush();
+        break;
+
+    default:
+        break;
+    }
+    return DefWindowProcW(m_wnd, msg, wp, lp);
+}
+
+LRESULT CALLBACK Panel::editProc(HWND edit, UINT msg, WPARAM wp, LPARAM lp,
+                                 UINT_PTR id, DWORD_PTR ref) {
+    Panel * self = (Panel *)ref;
+    if (msg == WM_NCDESTROY) {
+        RemoveWindowSubclass(edit, &Panel::editProc, id);
+        return DefSubclassProc(edit, msg, wp, lp);
+    }
+    bool handled = false;
+    const LRESULT r = self->handleEdit(edit, msg, wp, lp, handled);
+    return handled ? r : DefSubclassProc(edit, msg, wp, lp);
+}
+
+LRESULT Panel::handleEdit(HWND edit, UINT msg, WPARAM wp, LPARAM lp, bool & handled) {
+    const bool centsField = (edit == m_editCents);
+    switch (msg) {
+    case WM_GETDLGCODE: {
+        // Enter, Escape and the up and down arrows are the field's, not the
+        // dialog's: Enter must not press OK, nor Escape Cancel.
+        const MSG * m = (const MSG *)lp;
+        if (m && m->message == WM_KEYDOWN
+            && (m->wParam == VK_RETURN || m->wParam == VK_ESCAPE
+                || m->wParam == VK_UP || m->wParam == VK_DOWN))
+        {
+            handled = true;
+            return DLGC_WANTALLKEYS | DefSubclassProc(edit, msg, wp, lp);
+        }
+        break;
+    }
+
+    case WM_KEYDOWN:
+        switch (wp) {
+        case VK_RETURN:
+            commitField(edit);
+            SendMessageW(edit, EM_SETSEL, 0, -1);
+            handled = true;
+            return 0;
+        case VK_ESCAPE:
+            updateFields(true);
+            SendMessageW(edit, EM_SETSEL, 0, -1);
+            handled = true;
+            return 0;
+        case VK_UP:
+        case VK_DOWN: {
+            commitField(edit);
+            const int dir = (wp == VK_UP) ? +1 : -1;
+            if (centsField && !shiftDown()) {
+                step(dir, false, true, false);
+            } else if (centsField) {
+                // A tenth of a cent, which is what the field shows.
+                const double c = floor(retune::centsOfPercent(m_value) * 10.0 + 0.5) / 10.0
+                               + dir * 0.1;
+                setValue(retune::percentOfCents(c), true);
+            } else {
+                step(dir, shiftDown(), ctrlDown(), false);
+            }
+            updateFields(true);
+            SendMessageW(edit, EM_SETSEL, 0, -1);
+            handled = true;
+            return 0;
+        }
+        default: break;
+        }
+        break;
+
+    case WM_CHAR:
+        if (wp == VK_RETURN || wp == VK_ESCAPE) { handled = true; return 0; }
+        break;
+
+    case WM_KEYUP:
+        flushPush();
+        break;
+
+    case WM_SETFOCUS: {
+        const LRESULT r = DefSubclassProc(edit, msg, wp, lp);
+        SendMessageW(edit, EM_SETSEL, 0, -1);
+        InvalidateRect(m_wnd, NULL, FALSE);
+        handled = true;
+        return r;
+    }
+
+    case WM_KILLFOCUS: {
+        const LRESULT r = DefSubclassProc(edit, msg, wp, lp);
+        commitField(edit);
+        InvalidateRect(m_wnd, NULL, FALSE);
+        handled = true;
+        return r;
+    }
+
+    default:
+        break;
+    }
+    return 0;
+}
+
+} // namespace retune_panel

@@ -42,6 +42,9 @@
 #                        point at; scripts\build_winvst.ps1 and
 #                        scripts/build_linuxvst.sh each compile and run it
 #                        against every plug-in they produce.
+#   retune_verify      - the varispeed resampler: bit-exact at 0 %, N / ratio
+#                        frames out, chunking-invariant, clean tones, no
+#                        aliasing, glides without a step. No SDK.
 #   preset_roundtrip   - every parameter survives save/load. Links the SDK, so
 #                        it needs foobar2000's shared.dll; skips if absent.
 #                        Windows only.
@@ -166,6 +169,24 @@ endif()
 
 add_test(NAME paraeq_verify COMMAND paraeq_verify)
 set_target_properties(paraeq_verify PROPERTIES FOLDER "tests")
+
+# ---------------------------------------------------------------------------
+# The varispeed resampler, against what it claims. No SDK.
+
+add_executable(retune_verify
+    retune_verify.cpp
+    "${CMAKE_CURRENT_SOURCE_DIR}/../foo_dsp_retune/retune_core.cpp"
+)
+
+target_include_directories(retune_verify PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/../foo_dsp_retune")
+
+if(MSVC)
+    target_compile_options(retune_verify PRIVATE /W4)
+endif()
+
+add_test(NAME retune_verify COMMAND retune_verify)
+set_target_properties(retune_verify PROPERTIES FOLDER "tests")
 
 # ---------------------------------------------------------------------------
 # Room calibration for the Reverb cut band, against synthetic rooms: the
@@ -481,7 +502,7 @@ else()
         VERBATIM)
 
     add_dependencies(component_smoke foo_dsp_decrackle foo_dsp_declick foo_dsp_dehum
-                     foo_dsp_paraeq)
+                     foo_dsp_paraeq foo_dsp_retune)
 
     add_test(NAME smoke_decrackle
              COMMAND component_smoke "$<TARGET_FILE:foo_dsp_decrackle>" "${FB2K_RUNTIME_DIR}"
@@ -497,8 +518,12 @@ else()
     add_test(NAME smoke_paraeq
              COMMAND component_smoke "$<TARGET_FILE:foo_dsp_paraeq>" "${FB2K_RUNTIME_DIR}"
                      --dialog 401 --editor 4002)
+    # Owner-drawn too; the probe presses up at the speed control.
+    add_test(NAME smoke_retune
+             COMMAND component_smoke "$<TARGET_FILE:foo_dsp_retune>" "${FB2K_RUNTIME_DIR}"
+                     --dialog 501 --editor 5002)
     # These open a real modal window; do not let them wedge CI.
-    set_tests_properties(smoke_decrackle smoke_declick smoke_dehum smoke_paraeq
+    set_tests_properties(smoke_decrackle smoke_declick smoke_dehum smoke_paraeq smoke_retune
                          PROPERTIES TIMEOUT 120)
     set_target_properties(component_smoke PROPERTIES FOLDER "tests")
 endif()

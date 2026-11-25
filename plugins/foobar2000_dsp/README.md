@@ -1,6 +1,6 @@
 # foobar2000 DSP components
 
-Four DSPs for restoring 78s and vinyl transfers:
+Five DSPs for restoring 78s and vinyl transfers:
 
 | Component | What it is |
 | --- | --- |
@@ -8,8 +8,9 @@ Four DSPs for restoring 78s and vinyl transfers:
 | **foo_dsp_declick** | An autoregressive detect-and-interpolate declicker. **Use this one for mono shellac** — see [Which one to use](#which-one-to-use). |
 | **foo_dsp_dehum** | Finds continuous narrowband tones by itself and cancels them. For hum, which is a different defect from clicks and needs a different instrument. Zero latency. |
 | **foo_dsp_paraeq** | A console channel equaliser with a curve editor, for the tone of the transfer once the defects are out of it. Also a Default UI element, so it can live in the main window. Zero latency. |
+| **foo_dsp_retune** | Varispeed: speed and pitch together, as a turntable running fast or slow, for records cut or transferred at the wrong speed. Reads in per cent and cents, takes either typed. Also a Default UI element. |
 
-All four:
+All five:
 
 * Target **foobar2000 1.5 and later**, 32-bit and 64-bit.
 * Build with **CMake**, so any Visual Studio from 2017 15.7 onward works.
@@ -3525,6 +3526,60 @@ The rest of the drawing budget goes the same way:
   takes to glide there.
 
 ---
+
+## Retune parameters
+
+One setting: the speed change, **-20 % to +20 %**, shown both as per cent of
+speed and as cents of pitch (1200 log2 of the ratio: -386 to +316 cents).
+Speed and pitch move together, as they do on a turntable; there is no time
+stretching. A 78 cut at 80 rpm and played at 78 is 2.56 % slow and 44 cents
+flat, and +2.56 % puts it back.
+
+| Control | What it does |
+| --- | --- |
+| Slider | Drag the thumb, or press on the track to jump there. Snaps to 0 near the middle; shift holds the snap off and drags at a tenth of the speed. Double-click or ctrl+click for 0 %. |
+| Wheel, arrow keys | 0.1 %; with shift 0.01 %; with ctrl one cent. Page up and down 1 %, Home 0 %. |
+| Per cent and cents fields | Type a value and press Enter or leave the field; Escape puts back what was there, up and down step it. A bare number means the field it is in; `c`, `ct`, `cents` or `¢` after it means cents and `%` per cent, whichever field it is typed in. A comma is a decimal point. |
+| Right-click | Reset, a semitone up or down, and adding Retune to the DSP chain or taking it out. |
+
+**The resampler** (`foo_dsp_retune/retune_core.{h,cpp}`) evaluates each output
+sample at a fractional input position with a Kaiser-windowed sinc, 24 zero
+crossings a side (48 taps at unity, beta 7), and advances the position by the
+ratio. Above unity the cutoff comes down with the ratio, so a tone that would
+land above Nyquist is filtered out rather than folded back: 21 kHz at +20 % comes
+out 76 dB down. The kernel is a 256-point-per-crossing table interpolated
+linearly, and the weights are worked out once per output sample for every
+channel, so stereo costs about one multiply-add per tap per channel - around
+140-210x real time on the dev machine. It runs in the host's sample type, float
+in 32-bit foobar2000 and double in 64-bit 2.x.
+
+A move glides the ratio over about 40 ms instead of stepping it, so dragging
+bends the pitch without a click. **At 0 % on a whole-sample position the output
+is the input, bit for bit**, so Retune at its default changes nothing and holds
+nothing back. Off 0 % it holds the kernel's half width of look-ahead, at most
+30 frames. Track changes are left alone, since a gapless join is one signal and
+the record keeps turning across it; end of playback plays out what is held, and
+a seek drops it.
+
+A first insertion into the chain goes last, after the restoration components,
+which want the transfer at the speed it was made at: Dehum's mains hum is at 50
+or 60 Hz there and nowhere else.
+
+**The Default UI element** is ParaEQ's design in miniature (see
+[the ParaEQ element](#parametric-eq-parameters)): it holds no setting of its
+own, edits the live DSP chain, keeps every copy level through a
+`dsp_config_callback`, and draws a Retune that is not in the chain dimmed with
+an **Add to DSP chain** button. Add it from View / Layout / Enable layout editing
+mode -> Add new UI element -> DSP -> Retune. On macOS, add a line reading
+`retune` to View / Layout / Edit Layout.
+
+**`retune_verify`** checks the percent and cents arithmetic and the typed-value
+parser; that 0 % is the input bit for bit, in float and in double; that N frames
+make N / ratio; that any chunking gives the same samples; that tones come out at
+ratio times their frequency with the residual 90-100 dB down; that +20 % does not
+alias; that two moves in a row leave no step in the waveform and land exactly on
+the target; and that stereo, three and six channels match mono channel for
+channel. `smoke_retune` drives the real DLL and its dialog.
 
 ## Performance
 

@@ -1,0 +1,32 @@
+# ---------------------------------------------------------------------------
+# foo_dsp_retune
+# ---------------------------------------------------------------------------
+
+fb2k_component(foo_dsp_retune "Retune"
+    SOURCES
+        component.cpp
+        dsp_retune.cpp
+        retune_core.cpp
+        retune_preset.cpp
+
+        retune_core.h
+        retune_preset.h
+        resource.h
+        stdafx.h
+        version.h
+
+    # The speed control, the dialog round it and the Default UI element, all
+    # GDI.
+    WIN32_SOURCES
+        config_dialog.cpp
+        retune_panel.cpp
+        ui_element.cpp
+        foo_dsp_retune.rc
+
+        retune_panel.h
+
+    # The same control in Cocoa, for the configuration window and the layout
+    # element.
+    MAC_SOURCES
+        retune_mac.mm
+)

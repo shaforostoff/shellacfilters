@@ -13,6 +13,7 @@ namespace retune {
 
 namespace {
 
+const int kZeros = 24;
 const double kPi = 3.14159265358979323846;
 
 //! Table points per zero crossing. Linear interpolation between them is
@@ -20,7 +21,7 @@ const double kPi = 3.14159265358979323846;
 //! own stopband; the table is 24 kB, which stays in a 2014 core's L2.
 const int kL = 256;
 
-const int kTableLen = Resampler::kZeros * kL;
+const int kTableLen = kZeros * kL;
 
 //! The window. 7 trades the 70 dB stopband against the transition width
 //! that 24 zero crossings allow.
@@ -57,7 +58,7 @@ const float * kernel() {
         for (int i = 0; i < kTableLen; ++i) {
             const double x = (double)i / kL;
             const double sinc = (i == 0) ? 1.0 : sin(kPi * x) / (kPi * x);
-            const double u = x / Resampler::kZeros;
+            const double u = x / kZeros;
             const double w = besselI0(kBeta * sqrt(1.0 - u * u)) / i0b;
             t[(size_t)i] = (float)(sinc * w);
         }
@@ -81,7 +82,7 @@ inline double cutFor(double step) {
 }
 
 inline int halfWidthFor(double cut) {
-    return (int)ceil((double)Resampler::kZeros / cut);
+    return (int)ceil((double)kZeros / cut);
 }
 
 } // anonymous namespace
@@ -96,60 +97,127 @@ double percentOfCents(double cents) {
     return (pow(2.0, cents / 1200.0) - 1.0) * 100.0;
 }
 
+bool parseValue(const char * text, bool centsField, double & percentOut) {
+    if (text == NULL) return false;
+
+    // Down to plain lower-case ASCII without spaces.
+    char buf[64];
+    size_t n = 0;
+    for (const unsigned char * p = (const unsigned char *)text; *p; ++p) {
+        unsigned char c = *p;
+        if (c == 0xC2 && p[1] == 0xA0) { ++p; continue; }              // no-break space
+        if (c == 0xC2 && p[1] == 0xA2) { ++p; c = 'c'; }               // cent sign
+        else if (c == 0xE2 && p[1] == 0x88 && p[2] == 0x92) { p += 2; c = '-'; }  // minus sign
+        if (c == ' ' || c == '\t') continue;
+        if (c == ',') c = '.';
+        if (c >= 0x80 || n + 1 >= sizeof(buf)) return false;
+        if (c >= 'A' && c <= 'Z') c = (unsigned char)(c - 'A' + 'a');
+        buf[n++] = (char)c;
+    }
+    buf[n] = 0;
+
+    bool cents = centsField;
+    static const char * const centSuffixes[] = { "cents", "cent", "ct", "c" };
+    if (n && buf[n - 1] == '%') {
+        cents = false;
+        --n;
+    } else {
+        for (const char * s : centSuffixes) {
+            const size_t l = strlen(s);
+            if (n >= l && memcmp(buf + n - l, s, l) == 0) { cents = true; n -= l; break; }
+        }
+    }
+    if (n == 0) return false;
+
+    // Sign, digits, an optional point and more digits; nothing else. By hand
+    // because strtod follows the C locale and takes more than a number.
+    size_t i = 0;
+    bool neg = false;
+    if (buf[i] == '+' || buf[i] == '-') { neg = (buf[i] == '-'); ++i; }
+    double v = 0.0;
+    int digits = 0;
+    while (i < n && buf[i] >= '0' && buf[i] <= '9') { v = v * 10.0 + (buf[i] - '0'); ++i; ++digits; }
+    if (i < n && buf[i] == '.') {
+        ++i;
+        double scale = 0.1;
+        while (i < n && buf[i] >= '0' && buf[i] <= '9') {
+            v += (buf[i] - '0') * scale; scale *= 0.1; ++i; ++digits;
+        }
+    }
+    if (i != n || digits == 0 || digits > 12) return false;
+    if (neg) v = -v;
+
+    if (cents) {
+        // Two octaves either way is past any setting; it only keeps pow sane.
+        if (v < -2400.0) v = -2400.0;
+        if (v >  2400.0) v =  2400.0;
+        v = percentOfCents(v);
+    }
+    percentOut = v;
+    return true;
+}
+
 void Params::sanitize() {
     if (!(percent == percent)) percent = 0.0f;
     if (percent < (float)kMinPercent) percent = (float)kMinPercent;
     if (percent > (float)kMaxPercent) percent = (float)kMaxPercent;
 }
 
-int Resampler::maxHalfWidth() {
+template <typename S>
+int ResamplerT<S>::maxHalfWidth() {
     return halfWidthFor(cutFor(ratioOfPercent(kMaxPercent)));
 }
 
-Resampler::Resampler()
+template <typename S>
+ResamplerT<S>::ResamplerT()
     : m_channels(0), m_rate(44100.0), m_target(1.0), m_step(1.0), m_glide(0.0),
       m_ipos(0), m_frac(0.0), m_frames(0), m_hwMax(maxHalfWidth())
 {
     kernel();   // build the table here rather than on the audio thread
 }
 
-void Resampler::configure(unsigned channels, double sampleRate, double ratio) {
+template <typename S>
+void ResamplerT<S>::configure(unsigned channels, double sampleRate, double ratio) {
     m_channels = channels;
     m_rate = (sampleRate > 0.0) ? sampleRate : 44100.0;
     m_glide = 1.0 - exp(-1.0 / (kGlideSeconds * m_rate));
     m_target = clampRatio(ratio);
-    m_w.assign((size_t)(2 * m_hwMax + 2), 0.0f);
-    m_buf.assign((size_t)(m_hwMax * 4 + 8192) * channels, 0.0f);
+    m_w.assign((size_t)(2 * m_hwMax + 2), S(0));
+    m_buf.assign((size_t)(m_hwMax * 4 + 8192) * channels, S(0));
     reset();
 }
 
-void Resampler::setRatio(double ratio) {
+template <typename S>
+void ResamplerT<S>::setRatio(double ratio) {
     m_target = clampRatio(ratio);
 }
 
-void Resampler::reset() {
+template <typename S>
+void ResamplerT<S>::reset() {
     m_step = m_target;
     // History of silence ahead of the first frame, so the first output is
     // centred on the first input frame and nothing is lost at the start.
     m_frames = (size_t)m_hwMax;
     const size_t n = m_frames * m_channels;
     if (m_buf.size() < n) m_buf.resize(n);
-    if (n) memset(&m_buf[0], 0, n * sizeof(float));
+    if (n) memset(&m_buf[0], 0, n * sizeof(S));
     m_ipos = (size_t)m_hwMax;
     m_frac = 0.0;
 }
 
-double Resampler::latencyFrames() const {
+template <typename S>
+double ResamplerT<S>::latencyFrames() const {
     const double held = (double)m_frames - (double)m_ipos - m_frac;
     return held > 0.0 ? held / m_step : 0.0;
 }
 
-size_t Resampler::process(const float * in, size_t frames, std::vector<float> & out) {
+template <typename S>
+size_t ResamplerT<S>::process(const S * in, size_t frames, std::vector<S> & out) {
     if (m_channels == 0) return 0;
     if (frames) {
         const size_t need = (m_frames + frames) * m_channels;
         if (m_buf.size() < need) m_buf.resize(need);
-        memcpy(&m_buf[m_frames * m_channels], in, frames * m_channels * sizeof(float));
+        memcpy(&m_buf[m_frames * m_channels], in, frames * m_channels * sizeof(S));
         m_frames += frames;
     }
     const size_t n = run((size_t)-1, out);
@@ -157,20 +225,22 @@ size_t Resampler::process(const float * in, size_t frames, std::vector<float> & 
     return n;
 }
 
-size_t Resampler::drain(std::vector<float> & out) {
+template <typename S>
+size_t ResamplerT<S>::drain(std::vector<S> & out) {
     if (m_channels == 0) return 0;
     const size_t end = m_frames;
     const size_t pad = (size_t)m_hwMax + 1;
     const size_t need = (m_frames + pad) * m_channels;
     if (m_buf.size() < need) m_buf.resize(need);
-    memset(&m_buf[m_frames * m_channels], 0, pad * m_channels * sizeof(float));
+    memset(&m_buf[m_frames * m_channels], 0, pad * m_channels * sizeof(S));
     m_frames += pad;
     const size_t n = run(end, out);
     reset();
     return n;
 }
 
-size_t Resampler::run(size_t limitFrames, std::vector<float> & out) {
+template <typename S>
+size_t ResamplerT<S>::run(size_t limitFrames, std::vector<S> & out) {
     const unsigned ch = m_channels;
     const size_t start = out.size();
 
@@ -185,7 +255,7 @@ size_t Resampler::run(size_t limitFrames, std::vector<float> & out) {
     const size_t capacity = (out.size() - start) / ch;
 
     const float * const T = kernel();
-    float * const w = m_w.data();
+    S * const w = m_w.data();
     size_t produced = 0;
 
     while (produced < capacity) {
@@ -193,12 +263,12 @@ size_t Resampler::run(size_t limitFrames, std::vector<float> & out) {
         if (ip >= limitFrames) break;
         const double frac = m_frac;
 
-        float * const o = &out[start + produced * ch];
+        S * const o = &out[start + produced * ch];
 
         if (frac == 0.0 && m_step == 1.0 && m_target == 1.0) {
             // Unity on a whole frame: the input, untouched.
             if (ip >= m_frames) break;
-            memcpy(o, &m_buf[ip * ch], ch * sizeof(float));
+            memcpy(o, &m_buf[ip * ch], ch * sizeof(S));
         } else {
             const double cut = cutFor(m_step);
             const int hw = halfWidthFor(cut);
@@ -216,24 +286,24 @@ size_t Resampler::run(size_t limitFrames, std::vector<float> & out) {
                     const float f = (float)(x - (double)i);
                     v = T[i] + f * (T[i + 1] - T[i]);
                 }
-                w[k] = v * fcut;
+                w[k] = (S)(v * fcut);
             }
 
-            const float * p = &m_buf[(ip - (size_t)hw + 1) * ch];
+            const S * p = &m_buf[(ip - (size_t)hw + 1) * ch];
             if (ch == 2) {
-                float a0 = 0.0f, a1 = 0.0f;
+                S a0 = 0, a1 = 0;
                 for (int k = 0; k < taps; ++k) {
                     a0 += w[k] * p[2 * k];
                     a1 += w[k] * p[2 * k + 1];
                 }
                 o[0] = a0; o[1] = a1;
             } else if (ch == 1) {
-                float a = 0.0f;
+                S a = 0;
                 for (int k = 0; k < taps; ++k) a += w[k] * p[k];
                 o[0] = a;
             } else {
                 for (unsigned c = 0; c < ch; ++c) {
-                    float a = 0.0f;
+                    S a = 0;
                     for (int k = 0; k < taps; ++k) a += w[k] * p[(size_t)k * ch + c];
                     o[c] = a;
                 }
@@ -257,15 +327,21 @@ size_t Resampler::run(size_t limitFrames, std::vector<float> & out) {
     return produced;
 }
 
-void Resampler::discardConsumed() {
+template <typename S>
+void ResamplerT<S>::discardConsumed() {
     const size_t ip = m_ipos;
     if (ip <= (size_t)m_hwMax) return;
     size_t drop = ip - (size_t)m_hwMax;
     if (drop > m_frames) drop = m_frames;
     const size_t keep = m_frames - drop;
-    if (keep) memmove(&m_buf[0], &m_buf[drop * m_channels], keep * m_channels * sizeof(float));
+    if (keep) memmove(&m_buf[0], &m_buf[drop * m_channels], keep * m_channels * sizeof(S));
     m_frames = keep;
     m_ipos -= drop;
 }
+
+template class ResamplerT<float>;
+template class ResamplerT<double>;
+
+static_assert(ResamplerT<float>::kZeros == kZeros, "one kernel length");
 
 } // namespace retune

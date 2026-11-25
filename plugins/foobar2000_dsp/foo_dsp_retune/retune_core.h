@@ -56,6 +56,13 @@ double centsOfPercent(double percent);
 //! The inverse, for stepping the control in whole cents.
 double percentOfCents(double cents);
 
+//! What was typed into a field, UTF-8. `centsField` says what a bare number
+//! means; a % suffix makes it per cent and c, ct, cent, cents or the cent
+//! sign make it cents, whichever field it was typed in. A comma works as the
+//! decimal point and U+2212 as a minus; spaces are ignored. False for
+//! anything that is not one plain number. Not clamped.
+bool parseValue(const char * utf8, bool centsField, double & percentOut);
+
 struct Params {
     float percent;   //!< speed change, kMinPercent..kMaxPercent; 0 is off
 
@@ -68,14 +75,17 @@ struct Params {
     bool operator!=(const Params & o) const { return !(*this == o); }
 };
 
-class Resampler {
+//! In the sample type of the host: float in 32-bit foobar2000, double in
+//! 64-bit 2.x. Instantiated for both in retune_core.cpp.
+template <typename Sample>
+class ResamplerT {
 public:
     //! Zero crossings each side of the kernel at unity. 24 puts the
     //! transition band about 4 kHz wide at 44.1 kHz with the stopband some
     //! 70 dB down, which is to say the passband runs to about 19 kHz.
     enum { kZeros = 24 };
 
-    Resampler();
+    ResamplerT();
 
     //! Sets the format and starts empty, at `ratio` already rather than
     //! gliding to it. Allocates; everything after it does not, bar the
@@ -90,11 +100,11 @@ public:
 
     //! `frames` interleaved frames in; whatever output they complete is
     //! appended to `out`, interleaved. Returns the frames appended.
-    size_t process(const float * in, size_t frames, std::vector<float> & out);
+    size_t process(const Sample * in, size_t frames, std::vector<Sample> & out);
 
     //! End of the stream: emits what is still held, up to the last input
     //! frame, as though silence followed it, then resets.
-    size_t drain(std::vector<float> & out);
+    size_t drain(std::vector<Sample> & out);
 
     //! What is held and not yet out, in output frames.
     double latencyFrames() const;
@@ -107,7 +117,7 @@ public:
     static int maxHalfWidth();
 
 private:
-    size_t run(size_t limitFrames, std::vector<float> & out);
+    size_t run(size_t limitFrames, std::vector<Sample> & out);
     void   discardConsumed();
 
     unsigned           m_channels;
@@ -120,9 +130,12 @@ private:
                                     //!< position is exact however the input was chunked
     size_t             m_frames;    //!< frames held in m_buf
     int                m_hwMax;
-    std::vector<float> m_buf;       //!< interleaved input history and look-ahead
-    std::vector<float> m_w;         //!< this output's weights
+    std::vector<Sample> m_buf;      //!< interleaved input history and look-ahead
+    std::vector<Sample> m_w;        //!< this output's weights
 };
+
+typedef ResamplerT<float>  Resampler;
+typedef ResamplerT<double> ResamplerD;
 
 } // namespace retune
 

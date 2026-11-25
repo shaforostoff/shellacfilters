@@ -1,0 +1,239 @@
+/* ========================================
+ *  foo_dsp_retune - the Default UI element
+ *
+ *  The speed control in the main window: Enable layout editing mode, Add new
+ *  UI element -> DSP -> Retune. It is ParaEQ's element in miniature and makes
+ *  the same three decisions, for the same reasons (see the top of
+ *  foo_dsp_paraeq/ui_element.cpp):
+ *
+ *  1. It holds no setting of its own. It reads and writes the live DSP chain,
+ *     so two copies show one speed and agree with the Preferences dialog.
+ *  2. Copies stay level through the chain: a dsp_config_callback tells each
+ *     of them whenever it changes, whoever changed it.
+ *  3. When Retune is not in the chain the control is drawn dimmed with a
+ *     button that puts it there; a move made meanwhile is kept for that.
+ * ======================================== */
+
+#include "stdafx.h"
+
+#include "retune_panel.h"
+#include "retune_preset.h"
+
+#include <vector>
+
+using retune::Params;
+
+namespace {
+
+class retune_element_instance;
+
+//! Identity of the element in a saved layout; not the DSP's.
+GUID element_guid() {
+    // {E3CF6372-2587-41D4-B82D-0B14DFBFF046}
+    static const GUID g =
+        { 0xe3cf6372, 0x2587, 0x41d4, { 0xb8, 0x2d, 0x0b, 0x14, 0xdf, 0xbf, 0xf0, 0x46 } };
+    return g;
+}
+
+//! Every live element. Main thread only.
+std::vector<retune_element_instance *> g_live;
+
+class retune_element_instance : public ui_element_instance,
+                                public retune_panel::Host {
+public:
+    retune_element_instance(ui_element_config::ptr, ui_element_instance_callback_ptr cb)
+        : m_callback(cb), m_panel(*this)
+    {
+        m_engaged = retune_preset::core_read(m_params);
+    }
+
+    void initialize_window(HWND parent) {
+        RECT rc = { 0, 0, 0, 0 };
+        m_panel.create(parent, rc, 0, m_params.percent);
+        g_live.push_back(this);
+    }
+
+    ~retune_element_instance() {
+        for (size_t i = 0; i < g_live.size(); ++i) {
+            if (g_live[i] == this) { g_live.erase(g_live.begin() + i); break; }
+        }
+    }
+
+    // -- ui_element_instance -------------------------------------------------
+
+    fb2k::hwnd_t get_wnd() override { return m_panel.wnd(); }
+
+    void set_configuration(ui_element_config::ptr) override {}
+    ui_element_config::ptr get_configuration() override {
+        return ui_element_config::g_create_empty(get_guid());
+    }
+
+    GUID get_guid() override { return element_guid(); }
+    GUID get_subclass() override { return ui_element_subclass_dsp; }
+
+    ui_element_min_max_info get_min_max_info() override {
+        int dpi = 96;
+        const HDC dc = GetDC(NULL);
+        if (dc) {
+            const int y = GetDeviceCaps(dc, LOGPIXELSY);
+            if (y > 0) dpi = y;
+            ReleaseDC(NULL, dc);
+        }
+        ui_element_min_max_info info;
+        info.m_min_width  = (t_uint32)MulDiv(200, dpi, 96);
+        info.m_min_height = (t_uint32)MulDiv(30,  dpi, 96);
+        return info;
+    }
+
+    void notify(const GUID & what, t_size, const void *, t_size) override {
+        if (what == ui_element_notify_colors_changed ||
+            what == ui_element_notify_font_changed)
+        {
+            m_panel.refreshTheme();
+        } else if (what == ui_element_notify_edit_mode_changed) {
+            m_panel.refreshEditMode();
+        }
+    }
+
+    // -- retune_panel::Host --------------------------------------------------
+
+    void panelChanged(float percent) override {
+        m_params.percent = percent;
+        m_params.sanitize();
+        // Not inserted: a move on a Retune that is out of the chain is kept
+        // for when the button puts it back.
+        retune_preset::core_write(m_params, false);
+    }
+
+    bool panelEngaged() override { return m_engaged; }
+
+    void panelEngage() override {
+        m_params.percent = m_panel.percent();
+        retune_preset::core_write(m_params, true);
+        m_engaged = true;
+    }
+
+    bool panelCanRemove() override { return true; }
+
+    void panelRemove() override {
+        retune_preset::core_remove();
+        m_engaged = false;
+    }
+
+    bool panelColor(retune_panel::Color what, COLORREF & out) override {
+        if (!m_callback.is_valid()) return false;
+        GUID which;
+        switch (what) {
+            case retune_panel::kColorBackground: which = ui_color_background; break;
+            case retune_panel::kColorText:       which = ui_color_text;       break;
+            case retune_panel::kColorSelection:  which = ui_color_selection;  break;
+            default: return false;
+        }
+        t_ui_color col = 0;
+        if (!m_callback->query_color(which, col)) return false;
+        out = (COLORREF)col;
+        return true;
+    }
+
+    HFONT panelFont() override {
+        if (!m_callback.is_valid()) return NULL;
+        return (HFONT)m_callback->query_font_ex(ui_font_default);
+    }
+
+    bool panelLayoutEditMode() override {
+        return m_callback.is_valid() && m_callback->is_edit_mode_enabled();
+    }
+
+    // -- told from outside ---------------------------------------------------
+
+    void onChainChanged(const Params & p, bool engaged) {
+        m_engaged = engaged;
+        if (engaged) {
+            m_params = p;
+            m_panel.setPercent(p.percent);
+        }
+        m_panel.refreshEngaged();
+    }
+
+    void bumpFocus() {
+        if (m_panel.wnd()) SetFocus(m_panel.wnd());
+    }
+
+private:
+    ui_element_instance_callback_ptr m_callback;
+    retune_panel::Panel              m_panel;
+    Params                           m_params = Params::defaults();
+    bool                             m_engaged = false;
+};
+
+class retune_element : public ui_element_v2 {
+public:
+    GUID get_guid() override { return element_guid(); }
+    GUID get_subclass() override { return ui_element_subclass_dsp; }
+    void get_name(pfc::string_base & out) override { out = "Retune"; }
+
+    bool get_description(pfc::string_base & out) override {
+        out = "Speed control for the Retune DSP: speed and pitch together, as a "
+              "turntable running fast or slow, in per cent and cents. Edits the DSP "
+              "chain directly, so it shows and changes the same setting as "
+              "Preferences / Playback / DSP Manager.";
+        return true;
+    }
+
+    ui_element_instance_ptr instantiate(fb2k::hwnd_t parent,
+                                        ui_element_config::ptr cfg,
+                                        ui_element_instance_callback_ptr cb) override
+    {
+        service_ptr_t<retune_element_instance> item =
+            new service_impl_t<retune_element_instance>(cfg, cb);
+        item->initialize_window(parent);
+        return item;
+    }
+
+    ui_element_config::ptr get_default_configuration() override {
+        return ui_element_config::g_create_empty(get_guid());
+    }
+
+    ui_element_children_enumerator_ptr enumerate_children(ui_element_config::ptr) override {
+        return NULL;
+    }
+
+    t_uint32 get_flags() override { return KFlagHavePopupCommand | KFlagSupportsBump; }
+
+    bool bump() override {
+        if (g_live.empty()) return false;
+        g_live.back()->bumpFocus();
+        return true;
+    }
+
+    bool get_popup_specs(ui_size & defSize, pfc::string_base & title) override {
+        defSize.cx = 420;
+        defSize.cy = 60;
+        title = "Retune";
+        return true;
+    }
+};
+
+static service_factory_single_t<retune_element> g_retune_element_factory;
+
+class retune_chain_watch : public dsp_config_callback {
+public:
+    void on_core_settings_change(const dsp_chain_config & chain) override {
+        if (g_live.empty()) return;
+        Params p = Params::defaults();
+        bool engaged = false;
+        for (t_size i = 0; i < chain.get_count(); ++i) {
+            if (chain.get_item(i).get_owner() == retune_preset::guid()) {
+                p = retune_preset::parse(chain.get_item(i));
+                engaged = true;
+                break;
+            }
+        }
+        std::vector<retune_element_instance *> live = g_live;
+        for (size_t i = 0; i < live.size(); ++i) live[i]->onChainChanged(p, engaged);
+    }
+};
+
+static service_factory_single_t<retune_chain_watch> g_retune_chain_watch_factory;
+
+} // anonymous namespace

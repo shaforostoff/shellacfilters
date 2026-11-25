@@ -128,12 +128,48 @@ int main() {
               "sanitize clamps and drops NaN");
     }
 
+    {
+        double v = 0;
+        bool ok = true;
+        struct P { const char * text; bool cents; double want; bool valid; };
+        const P cases[] = {
+            { "2.5", false, 2.5, true },        { "+2,5 %", false, 2.5, true },
+            { "-3", false, -3.0, true },         { "100", true, 5.946309436, true },
+            { "100c", false, 5.946309436, true },{ "-100 cents", false, -5.612568732, true },
+            { "2.6%", true, 2.6, true },         { "\xE2\x88\x92" "1.5", false, -1.5, true },
+            { "50\xC2\xA2", false, 2.930223664, true }, { ".5", false, 0.5, true },
+            { "", false, 0, false },             { "abc", false, 0, false },
+            { "1.2.3", false, 0, false },        { "inf", false, 0, false },
+            { "%", false, 0, false },            { "1e3", false, 0, false },
+        };
+        for (const P & k : cases) {
+            const bool got = retune::parseValue(k.text, k.cents, v);
+            if (got != k.valid || (got && fabs(v - k.want) > 1e-6)) {
+                printf("        \"%s\": %s %.9f\n", k.text, got ? "parsed" : "refused", v);
+                ok = false;
+            }
+        }
+        check(ok, "typed values: numbers, suffixes, comma, minus and cent signs; junk refused");
+    }
+
     // 2 ------------------------------------------------------------------
     printf("unity\n");
     {
         const std::vector<float> in = noise(20000, 2, 7);
         const std::vector<float> a = run(in, 2, 44100, 1.0, 0);
         check(a == in, "0 %: the input, bit for bit, every frame of it");
+        {
+            // The double instantiation, which is what 64-bit foobar2000 2.x runs.
+            std::vector<double> dIn(in.begin(), in.end());
+            for (size_t i = 0; i < dIn.size(); ++i) dIn[i] += 1e-12 * (double)(i % 7);
+            retune::ResamplerD rd;
+            rd.configure(2, 44100, 1.0);
+            std::vector<double> dOut;
+            rd.process(dIn.data(), 7000, dOut);
+            rd.process(&dIn[14000], dIn.size() / 2 - 7000, dOut);
+            rd.drain(dOut);
+            check(dOut == dIn, "and in double, which 64-bit foobar2000 uses");
+        }
         Resampler r;
         r.configure(2, 44100, 1.0);
         std::vector<float> out;
