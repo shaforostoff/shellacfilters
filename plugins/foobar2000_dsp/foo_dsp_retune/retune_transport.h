@@ -65,12 +65,14 @@ bool takeResume(double & speed);
 
 // -- the main thread ------------------------------------------------------------
 
-//! A stop has been asked for and not yet undone: ramping down, stopped, or
-//! paused by it. The button reads Start then.
+//! Whether the button reads Start: a stop has been asked for and not yet
+//! undone (ramping down, stopped, or paused by it), or nothing is playing, or
+//! playback is paused. Pressed then, it spins the record up - from the stop,
+//! or from a standstill, starting or unpausing playback.
 bool stopping();
 
-//! Whether the button can do anything: something playing and not paused to
-//! stop, or a stop to undo.
+//! Whether the button can do anything. Always: there is either something to
+//! stop or something to start.
 bool available();
 
 //! The button.

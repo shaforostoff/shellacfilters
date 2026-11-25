@@ -3544,15 +3544,27 @@ flat, and +2.56 % puts it back.
 | Stop / Start (main window) | The turntable's stop button: see below. |
 
 **The stop button.** In the main-window panel, Stop brings the record to a
-standstill over the stop time (default 1 s), speed falling in a straight line as
-under a brake, and the level falling with it as a cartridge's output does - half
-speed, half level. Once that has been heard, playback pauses. Start, or
-foobar2000's own play, spins it back up over the start time (default 0.7 s) from
+standstill over the stop time (default 3 s) the way a platter coasts with the
+motor switched off: it loses speed fastest at first, while drag is strongest, is
+at half speed after 28 % of the time, and spends the rest sinking slowly through
+the low growl at the bottom. The level falls with the speed, as a cartridge's
+output does - half speed, half level. Once that has been heard, playback pauses.
+Start, or foobar2000's own play, spins it back up over the start time (default
+0.7 s) the way a motor does, pulling hard at first and easing into speed, from
 exactly where it stopped: the input that arrived during the standstill was held,
 not dropped, so nothing is skipped. Pressed during the stop, the button turns it
-round and the platter spins back up from the speed it had reached. A seek, a new
-track started by hand, or Stop in foobar2000 puts everything straight back to
-normal running.
+round and the platter spins back up from the speed it had reached, without a
+jump. With playback stopped or paused the button reads Start too, and starts or
+unpauses playback with the record spinning up from a standstill (paused, it
+seeks to the paused spot first, so the music still in the buffer does not play at
+full speed before the spin-up). A seek, a new track started by hand, or Stop in
+foobar2000 puts everything straight back to normal running.
+
+Both curves are the solution of the platter's motion with a constant friction
+and a drag proportional to speed (`kRampCurve` in `retune_core.h`); the stop
+and start times are the whole journey, and a ramp turned round part way joins
+its curve at the current speed and takes the rest of its time. A Retune preset
+saved before the curves came in reads its stop time as the new default.
 
 A stop never flushes foobar2000's output buffer, so it is heard a buffer-length
 after the press - which is also when the slider's moves are heard. The pause is

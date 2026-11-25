@@ -513,11 +513,11 @@ void Panel::paint(HDC target, const RECT & client) {
 
 void Panel::contextMenu(POINT screen) {
     enum { kReset = 1, kAdd, kRemove, kSemiUp, kSemiDown, kStopFirst = 100, kStartFirst = 200 };
-    static const float stopTimes[]  = { 0.5f, 1.0f, 1.5f, 2.0f, 4.0f, 8.0f };
+    static const float stopTimes[]  = { 1.0f, 2.0f, 3.0f, 4.0f, 6.0f, 8.0f };
     static const float startTimes[] = { 0.25f, 0.5f, 0.7f, 1.0f, 2.0f, 4.0f };
     const int nStop = (int)(sizeof(stopTimes) / sizeof(stopTimes[0]));
     const int nStart = (int)(sizeof(startTimes) / sizeof(startTimes[0]));
-    float curStop = 1.0f, curStart = 0.7f;
+    float curStop = 3.0f, curStart = 0.7f;
     m_host.panelRampTimes(curStop, curStart);
     const HMENU menu = CreatePopupMenu();
     if (menu == NULL) return;

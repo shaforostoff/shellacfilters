@@ -191,7 +191,8 @@ static void retune_transport_changed(void * ctx);
             _transport.title = @"Stop";
             _transport.toolTip = @"Brings the record to a stop as a turntable would, then pauses. "
                                  @"Press again, or play, to start it again; pressed during the stop, "
-                                 @"it spins back up.";
+                                 @"it spins back up. Stopped or paused, it starts playback with the "
+                                 @"record spinning up from a standstill.";
             [self addSubview:_transport];
             retune_transport::addListener(&retune_transport_changed, (__bridge void *)self);
         }
@@ -465,7 +466,7 @@ static void retune_transport_changed(void * ctx);
         [menu addItemWithTitle:@"Remove from DSP chain" action:@selector(menuRemove:) keyEquivalent:@""].target = self;
     }
     if (_transport) {
-        static const float stopTimes[]  = { 0.5f, 1.0f, 1.5f, 2.0f, 4.0f, 8.0f };
+        static const float stopTimes[]  = { 1.0f, 2.0f, 3.0f, 4.0f, 6.0f, 8.0f };
         static const float startTimes[] = { 0.25f, 0.5f, 0.7f, 1.0f, 2.0f, 4.0f };
         const float curStop = [_host retuneStopSeconds], curStart = [_host retuneStartSeconds];
         NSMenu * stopMenu = [[NSMenu alloc] initWithTitle:@"Stop time"];

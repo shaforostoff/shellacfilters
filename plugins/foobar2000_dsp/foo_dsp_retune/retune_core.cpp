@@ -178,7 +178,7 @@ int ResamplerT<S>::maxHalfWidth() {
 template <typename S>
 ResamplerT<S>::ResamplerT()
     : m_channels(0), m_rate(44100.0), m_target(1.0), m_step(1.0), m_glide(0.0),
-      m_rampLeft(0), m_rampInc(0.0), m_gainRef(0.0), m_ipos(0), m_frac(0.0), m_frames(0), m_dropped(0),
+      m_rampLeft(0), m_rampE(1.0), m_rampMul(1.0), m_rampA(0.0), m_rampB(0.0), m_gainRef(0.0), m_ipos(0), m_frac(0.0), m_frames(0), m_dropped(0),
       m_hwMax(maxHalfWidth())
 {
     kernel();   // build the table here rather than on the audio thread
@@ -207,14 +207,59 @@ void ResamplerT<S>::rampTo(double ratio, double seconds, double fullSpeed) {
     if (ratio > hi) ratio = hi;
     m_target = ratio;
     m_gainRef = fullSpeed > 0.0 ? fullSpeed : 0.0;
-    const double n = floor(seconds * m_rate + 0.5);
-    if (!(n >= 1.0)) {
+    m_rampLeft = 0;
+
+    const double k = kRampCurve;
+    const bool down = (ratio == 0.0);
+    // The curve's full speed: the stop's from wherever it is now if that is
+    // faster (the control moved up meanwhile), the start's the target.
+    const double full = down ? (m_step > m_gainRef ? m_step : m_gainRef) : ratio;
+    const double total = seconds * m_rate;
+    double x = full > 0.0 ? m_step / full : 1.0;
+    if (x < 0.0) x = 0.0;
+    if (x > 1.0) x = 1.0;
+
+    // Where on the curve the current speed is, as E = exp(-k u).
+    double e0, a, b;
+    if (down) {
+        const double c = 1.0 / (exp(k) - 1.0);
+        e0 = (x + c) / (1.0 + c);
+        a = (1.0 + c) * full;
+        b = -c * full;
+    } else {
+        const double d = 1.0 - exp(-k);
+        e0 = 1.0 - x * d;
+        a = -full / d;
+        b = full / d;
+    }
+    const double u0 = e0 > 0.0 ? -log(e0) / k : 1.0;
+    const double n = floor((1.0 - u0) * total + 0.5);
+
+    if (!down && m_step >= ratio) {
+        // Already there or above it: no start to make, just a glide down.
+        m_gainRef = 0.0;
+        return;
+    }
+    if (!(n >= 1.0) || full <= 0.0) {
         m_step = ratio;
-        m_rampLeft = 0;
+        if (!down) m_gainRef = 0.0;
         return;
     }
     m_rampLeft = (size_t)n;
-    m_rampInc = (ratio - m_step) / n;
+    m_rampE = e0;
+    m_rampMul = exp(-k / total);
+    m_rampA = a;
+    m_rampB = b;
+}
+
+double stopCurve(double u) {
+    const double k = kRampCurve, c = 1.0 / (exp(k) - 1.0);
+    return (1.0 + c) * exp(-k * u) - c;
+}
+
+double startCurve(double u) {
+    const double k = kRampCurve;
+    return (1.0 - exp(-k * u)) / (1.0 - exp(-k));
 }
 
 template <typename S>
@@ -376,7 +421,8 @@ size_t ResamplerT<S>::run(size_t limitFrames, std::vector<S> & out) {
                 m_step = m_target;
                 if (m_target > 0.0) m_gainRef = 0.0;   // up to speed: level is the music's again
             } else {
-                m_step += m_rampInc;
+                m_rampE *= m_rampMul;
+                m_step = m_rampA * m_rampE + m_rampB;
                 if (m_step < 0.0) m_step = 0.0;
             }
         } else if (m_step != m_target) {

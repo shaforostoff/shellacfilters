@@ -23,9 +23,9 @@
  *         |                 v   |                       |
  *         +--up to speed-- RampingUp <------------------+
  *
- *  A ramp started part way through the other takes the share of its own time
- *  that the remaining distance calls for, so the platter decelerates and
- *  accelerates at one rate whichever way it is turned round. Stopped, the
+ *  A ramp started part way through the other joins its own curve at the
+ *  speed the platter has got to (Resampler::rampTo), so it is turned round
+ *  without a jump and takes only the rest of its time. Stopped, the
  *  input is held, not dropped, and silence goes out at the rate it comes in;
  *  the start plays the held input out, so the music carries on from where it
  *  stopped. A seek, a format change or the end of playback puts it straight
@@ -60,6 +60,8 @@ public:
         m_pending = retune_preset::parse(in);
         // Presses from before this instance existed are not its business.
         m_seen = retune_transport::seqOf(retune_transport::command());
+        // Made for a start from a standstill: spin up from the first chunk.
+        m_startPending = retune_transport::takeResume(m_startSpeed);
     }
 
     ~dsp_retune() { retune_transport::logGone(this); }
@@ -130,6 +132,12 @@ public:
             m_rate = rate;
             m_channelConfig = chunk->get_channel_config();
             backToRunning();
+            if (m_startPending) {
+                m_startPending = false;
+                m_full = m_setting;
+                m_rs.startFrom(m_startSpeed, m_full, params.startSeconds);
+                if (m_rs.ramping()) m_state = kRampingUp;
+            }
             startLog();
         }
 
@@ -178,7 +186,12 @@ public:
         double heard = 0.0;
         const bool resume = retune_transport::takeResume(heard);
         backToRunning();
-        if (m_channels == 0) return;
+        if (m_channels == 0) {
+            // No format yet: the spin-up waits for the first chunk.
+            m_startPending = resume;
+            m_startSpeed = heard;
+            return;
+        }
         Params params;
         {
             std::lock_guard<std::mutex> lock(m_lock);
@@ -187,9 +200,7 @@ public:
         m_setting = retune::ratioOfPercent(params.percent);
         if (resume) {
             m_full = m_setting;
-            double share = 1.0 - heard / m_full;
-            if (share < 0.0) share = 0.0;
-            m_rs.startFrom(heard, m_full, params.startSeconds * share);
+            m_rs.startFrom(heard, m_full, params.startSeconds);
             if (m_rs.ramping()) m_state = kRampingUp;
         } else {
             m_rs.reset(m_setting);
@@ -216,9 +227,7 @@ private:
         if (retune_transport::stopOf(cmd)) {
             if (m_state == kRunning || m_state == kRampingUp) {
                 if (m_state == kRunning) m_full = speed > 0.0 ? speed : m_setting;
-                double share = speed / m_full;
-                if (share > 1.0) share = 1.0;
-                m_rs.rampTo(0.0, params.stopSeconds * share, m_full);
+                m_rs.rampTo(0.0, params.stopSeconds, m_full);
                 m_state = kRampingDown;
                 if (m_rs.stopped()) {
                     m_state = kStopped;
@@ -228,9 +237,7 @@ private:
         } else if (m_state == kRampingDown || m_state == kStopped) {
             // Up to the setting as it is now, which may have moved meanwhile.
             m_full = m_setting;
-            double share = 1.0 - speed / m_full;
-            if (share < 0.0) share = 0.0;
-            m_rs.rampTo(m_full, params.startSeconds * share, m_full);
+            m_rs.rampTo(m_full, params.startSeconds, m_full);
             m_state = m_rs.ramping() ? kRampingUp : kRunning;
         }
     }
@@ -276,6 +283,8 @@ private:
     double   m_setting = 1.0;   //!< the control's ratio
     double   m_full = 1.0;      //!< full speed for the ramp in progress
     double   m_made = 0.0;      //!< output frames since the resampler was last reset
+    bool     m_startPending = false;   //!< spin up from m_startSpeed at the first chunk
+    double   m_startSpeed = 0.0;
 };
 
 static dsp_factory_t<dsp_retune> g_dsp_retune_factory;

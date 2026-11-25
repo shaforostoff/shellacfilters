@@ -63,10 +63,27 @@ double percentOfCents(double cents);
 //! anything that is not one plain number. Not clamped.
 bool parseValue(const char * utf8, bool centsField, double & percentOut);
 
-//! The stop and start ramps' ranges, in seconds. A Technics brakes from 33
-//! in under a second and starts in 0.7; the long ends are for effect.
+//! The stop and start ramps' ranges, in seconds. A direct-drive deck starts
+//! in about 0.7 and coasts down over a few seconds with the power off.
 const double kMinStopSeconds  = 0.25, kMaxStopSeconds  = 8.0;
 const double kMinStartSeconds = 0.1,  kMaxStartSeconds = 4.0;
+
+//! The shape of both curves, in units of the ramp's length: with u running
+//! 0..1 and E = exp(-kRampCurve u),
+//!
+//!     stop   speed = (1 + c) E - c,          c = 1 / (exp(k) - 1)
+//!     start  speed = (1 - E) / (1 - exp(-k))
+//!
+//! which are the solutions of  dw/dt = -friction - drag * w  (coasting) and
+//! dw/dt = torque - drag * w  (the motor, its torque falling off towards
+//! speed). At 2 the stop is at half speed after 28 % of its time and spends
+//! the rest coming down from there; the start reaches half speed in 16 %.
+//! 0 would be the straight line.
+const double kRampCurve = 2.0;
+
+//! Speed along each curve, 0..1 of full, at u = 0..1 of the ramp.
+double stopCurve(double u);
+double startCurve(double u);
 
 struct Params {
     float percent;        //!< speed change, kMinPercent..kMaxPercent; 0 is off
@@ -76,7 +93,7 @@ struct Params {
     static Params defaults() {
         Params p;
         p.percent = 0.0f;
-        p.stopSeconds = 1.0f;
+        p.stopSeconds = 3.0f;
         p.startSeconds = 0.7f;
         return p;
     }
@@ -118,18 +135,23 @@ public:
     //! the full speed the stop came down from.
     void reset() { reset(m_target > 0.0 ? m_target : (m_gainRef > 0.0 ? m_gainRef : 1.0)); }
 
-    //! The turntable's stop and start: the ratio moves in a straight line to
-    //! `ratio` - which may be 0 here, unlike setRatio - over `seconds` of
-    //! output, and the level follows the speed as a cartridge's does, relative
-    //! to `fullSpeed`: half speed, half level. At 0 the resampler is stopped:
-    //! it makes nothing and holds whatever input it is handed, up to 20 s of
-    //! it, until a ramp up plays it out. A ramp started during another one
-    //! carries on from wherever that one had got to.
+    //! The turntable's stop and start. `ratio` 0 is the stop: the platter
+    //! coasts from `fullSpeed` to a standstill as one does with the motor off,
+    //! losing speed fastest at first, while the drag that grows with speed is
+    //! strongest, and lingering at the bottom where only the bearing's
+    //! friction is left (stopCurve). Any other `ratio` is the start: the motor
+    //! pulls it up fast and eases it into speed (startCurve). `seconds` is the
+    //! whole journey, standstill to full speed or back; a ramp begun part way
+    //! - a stop turned round, say - joins its curve at the current speed and
+    //! takes only the rest of that time. The level follows the speed as a
+    //! cartridge's does, relative to `fullSpeed`: half speed, half level. At 0
+    //! the resampler is stopped: it makes nothing and holds whatever input it
+    //! is handed, up to 20 s of it, until a start plays it out.
     void rampTo(double ratio, double seconds, double fullSpeed);
 
     //! A seek that lands part way through a stop being cancelled: forgets the
-    //! history like reset(), then spins up from `speed` - 0 for a standstill -
-    //! to `ratio` over `seconds`, the level following as in rampTo.
+    //! history like reset(), then starts from `speed` - 0 for a standstill -
+    //! up to `ratio`, `seconds` being the whole start as in rampTo.
     void startFrom(double speed, double ratio, double seconds);
 
     bool stopped() const { return m_step == 0.0 && m_rampLeft == 0; }
@@ -172,7 +194,10 @@ private:
     double             m_step;      //!< ratio in use; glides to m_target
     double             m_glide;     //!< per-sample glide coefficient
     size_t             m_rampLeft;  //!< output samples left in a ramp; 0 for none
-    double             m_rampInc;   //!< ratio change per output sample in a ramp
+    double             m_rampE;     //!< exp(-k u) along the ramp's curve
+    double             m_rampMul;   //!< what m_rampE is multiplied by each output sample
+    double             m_rampA;     //!< speed = m_rampA * m_rampE + m_rampB
+    double             m_rampB;
     double             m_gainRef;   //!< full speed for the level; 0 for no level change
     size_t             m_ipos;      //!< centre of the next output: whole frames into m_buf
     double             m_frac;      //!< and the fraction past it, 0..1. Kept apart so a
