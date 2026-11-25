@@ -52,6 +52,14 @@
 //! The user asked for it to be put into the chain.
 - (void)editorEngage;
 
+//! YES puts a Calibrate button after Reset in the footer, and an item in the
+//! context menu. NO if not implemented.
+- (BOOL)editorCanCalibrate;
+
+//! Calibrate was clicked. The host opens the room measurement and hands what
+//! it applies back through -takeParams:.
+- (void)editorCalibrate;
+
 @end
 
 

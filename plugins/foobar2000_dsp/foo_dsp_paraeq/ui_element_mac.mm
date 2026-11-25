@@ -35,6 +35,7 @@
 
 #import <Cocoa/Cocoa.h>
 
+#include "calibrate_window_mac.h"
 #include "paraeq_editor_mac.h"
 #include "paraeq_preset.h"
 
@@ -80,15 +81,16 @@ double paraeq_mac_sample_rate() { return g_sampleRate; }
 // The element instance
 // ---------------------------------------------------------------------------
 
-@interface FooDspParaEQElementController : NSViewController <FooDspParaEQEditorHost>
+@interface FooDspParaEQElementController : NSViewController <FooDspParaEQEditorHost, FooDspParaEQCalibrateHost>
 - (void)chainChanged:(const Params &)params engaged:(bool)engaged;
 - (void)sampleRateChanged:(double)rate;
 @end
 
 @implementation FooDspParaEQElementController {
-    FooDspParaEQEditorView * _editor;
-    Params                   _params;
-    bool                     _engaged;
+    FooDspParaEQEditorView *      _editor;
+    Params                        _params;
+    bool                          _engaged;
+    FooDspParaEQCalibrateWindow * _calibrate;
 }
 
 - (instancetype)init {
@@ -110,7 +112,16 @@ double paraeq_mac_sample_rate() { return g_sampleRate; }
 }
 
 - (void)dealloc {
+    [_calibrate shutdown];
     [live_elements() removeObject:self];
+}
+
+//! The measurement window closes with the panel, as it does with the
+//! configuration view: its output tap has no business outliving either.
+- (void)viewWillDisappear {
+    [_calibrate shutdown];
+    _calibrate = nil;
+    [super viewWillDisappear];
 }
 
 // -- FooDspParaEQEditorHost ---------------------------------------------------
@@ -127,6 +138,29 @@ double paraeq_mac_sample_rate() { return g_sampleRate; }
 - (void)editorEngage {
     paraeq_preset::core_write(_params, true);
     _engaged = true;
+}
+
+- (BOOL)editorCanCalibrate { return YES; }
+
+- (void)editorCalibrate {
+    if (!_calibrate) _calibrate = [[FooDspParaEQCalibrateWindow alloc] initWithHost:self];
+    [_calibrate showOver:self.view.window];
+}
+
+// -- FooDspParaEQCalibrateHost ------------------------------------------------
+
+//! The suggestion onto the Reverb cut band, everything else left where it
+//! was, and written to the chain at once so it is heard while the window is
+//! still open. Like any other move, it does not put a disengaged equaliser
+//! into the chain.
+- (void)calibrationApplyFrequency:(double)frequency q:(double)q gainDb:(double)gainDb {
+    Params p = [_editor currentParams];
+    p.lmfFrequency = (float)frequency;
+    p.lmfQ         = (float)q;
+    p.lmfGain      = (float)gainDb;
+    p.sanitize();
+    [_editor takeParams:p];
+    [self editorParamsChanged:p];
 }
 
 // -- told from outside --------------------------------------------------------
