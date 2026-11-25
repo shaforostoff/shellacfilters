@@ -8,6 +8,7 @@
 
 #include "retune_transport.h"
 #include "retune_core.h"
+#include "retune_output.h"
 
 #include <atomic>
 #include <chrono>
@@ -73,6 +74,12 @@ double bufferSeconds() {
     return s;
 }
 
+//! How long after the speed changes it is heard: the whole buffer for the
+//! DSP, the real device's short one for the Retune output.
+double heardAfterSeconds() {
+    return retune_output::active() ? retune_output::kInnerSeconds : bufferSeconds();
+}
+
 void poll();
 
 // A 50 ms tick while a stop is in progress; nothing otherwise.
@@ -118,7 +125,7 @@ void poll() {
 
     const double t = now();
     if (g_standstillAt < 0.0) { g_standstillAt = t; return; }
-    if (t - g_standstillAt < bufferSeconds() + 0.15) return;
+    if (t - g_standstillAt < heardAfterSeconds() + 0.15) return;
 
     playback_control::ptr pc = playback_control::get();
     g_pausedByUs = true;
@@ -130,6 +137,8 @@ void poll() {
 //! Undoes the stop by seeking to what is being heard, when the buffer is
 //! long enough to be worth it; false to leave it to the plain command.
 bool flushedStart() {
+    // The Retune output turns round straight away, with nothing to flush.
+    if (retune_output::active()) return false;
     const double buffer = bufferSeconds();
     if (buffer < kFlushAboveSeconds) return false;
     playback_control::ptr pc = playback_control::get();
@@ -158,12 +167,15 @@ bool flushedStart() {
 //! begins and the DSP - made afresh or flushed for it - spins up from 0.
 //! Paused by hand, the buffer still holds music that would play at full speed
 //! before any spin-up, so it seeks to where it paused first, which empties
-//! it; a stream that cannot seek just carries on.
+//! it; a stream that cannot seek just carries on. The Retune output needs no
+//! seek: it drops the little its device holds as it unpauses, and spins up
+//! from the next sample of its queue.
 void startFromStandstill() {
     playback_control::ptr pc = playback_control::get();
     const bool paused = pc->is_playing() && pc->is_paused();
+    const bool output = retune_output::active();
     double seekTo = -1.0;
-    if (paused) {
+    if (paused && !output) {
         if (!pc->playback_can_seek()) { pc->pause(false); return; }
         const double reported = pc->playback_get_position();
         seekTo = reported;
@@ -183,7 +195,7 @@ void startFromStandstill() {
     }
     issue(false);
     if (paused) {
-        pc->playback_seek(seekTo);
+        if (!output) pc->playback_seek(seekTo);
         pc->pause(false);
     } else {
         pc->start();

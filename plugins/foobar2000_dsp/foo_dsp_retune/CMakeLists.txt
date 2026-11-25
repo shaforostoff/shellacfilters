@@ -7,10 +7,12 @@ fb2k_component(foo_dsp_retune "Retune"
         component.cpp
         dsp_retune.cpp
         retune_core.cpp
+        retune_output.cpp
         retune_preset.cpp
         retune_transport.cpp
 
         retune_core.h
+        retune_output.h
         retune_preset.h
         retune_transport.h
         resource.h
