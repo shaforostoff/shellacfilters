@@ -41,6 +41,13 @@ public:
         return (HFONT)SendMessage(m_dlg, WM_GETFONT, 0, 0);
     }
 
+    //! The editor's Calibrate button, routed through the dialog's command so
+    //! the measurement is opened in one place.
+    bool editorCanCalibrate() override { return true; }
+    void editorCalibrate() override {
+        SendMessage(m_dlg, WM_COMMAND, MAKEWPARAM(IDC_CALIBRATE, BN_CLICKED), 0);
+    }
+
 private:
     dsp_preset_edit_callback & m_callback;
     HWND                       m_dlg;

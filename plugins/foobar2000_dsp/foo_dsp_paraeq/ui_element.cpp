@@ -191,6 +191,27 @@ public:
         return m_callback.is_valid() && m_callback->is_edit_mode_enabled();
     }
 
+    bool editorCanCalibrate() override { return true; }
+
+    void editorCalibrate() override {
+        paraeq_calibrate_popup(m_editor.wnd(), &paraeq_element_instance::applyCalibration, this);
+    }
+
+    //! The suggestion onto the Reverb cut band, everything else left where it
+    //! was, and written to the chain at once so it is heard while the window
+    //! is still open. Like any other move, it does not put a disengaged
+    //! equaliser into the chain.
+    static void applyCalibration(void * ctx, double frequency, double q, double gainDb) {
+        paraeq_element_instance * self = (paraeq_element_instance *)ctx;
+        Params p = self->m_editor.params();
+        p.lmfFrequency = (float)frequency;
+        p.lmfQ         = (float)q;
+        p.lmfGain      = (float)gainDb;
+        p.sanitize();
+        self->m_editor.setParams(p);
+        self->editorParamsChanged(p);
+    }
+
     // -- told from outside ---------------------------------------------------
 
     //! A chain without the equaliser has no settings to offer, so a panel keeps

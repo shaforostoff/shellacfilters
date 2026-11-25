@@ -93,6 +93,15 @@ public:
     //! button that only appears while editorEngaged() is false.
     virtual void editorEngage() {}
 
+    //! True when the host can measure the room for the Reverb cut band, which
+    //! puts a Calibrate button after Reset in the footer. Only foobar2000 has
+    //! the measurement window; the VST editor takes the default.
+    virtual bool editorCanCalibrate() { return false; }
+
+    //! The Calibrate button was clicked. The host opens the measurement and
+    //! hands what it applies back through Editor::setParams().
+    virtual void editorCalibrate() {}
+
     //! One of the three theme colours. False to fall back to the system ones,
     //! which is what the modal dialog and the VST editor both do.
     virtual bool editorColor(Color what, COLORREF & out) {
@@ -172,7 +181,7 @@ private:
         //! because hit testing needs the same rectangles and doing it there
         //! would mean a device context and a text measurement on every mouse
         //! move just to decide whether the pointer is over one.
-        RECT button[4];
+        RECT button[5];
 
         //! How wide each band's two names come out in the host's font. Measured
         //! in layout() for the same reason the button rectangles are: the curve
