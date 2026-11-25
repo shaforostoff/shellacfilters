@@ -33,11 +33,16 @@
  *  being heard and goes to RampingUp from the speed heard there. For that,
  *  every chunk tells the transport's log how much output there has been, from
  *  where in the input and at what speed.
+ *
+ *  With the Retune output open (retune_output.h) all of that is the
+ *  output's: the DSP lets everything through untouched and leaves the
+ *  commands alone.
  * ======================================== */
 
 #include "stdafx.h"
 
 #include "retune_core.h"
+#include "retune_output.h"
 #include "retune_preset.h"
 #include "retune_transport.h"
 
@@ -61,7 +66,8 @@ public:
         // Presses from before this instance existed are not its business.
         m_seen = retune_transport::seqOf(retune_transport::command());
         // Made for a start from a standstill: spin up from the first chunk.
-        m_startPending = retune_transport::takeResume(m_startSpeed);
+        if (!retune_output::active())
+            m_startPending = retune_transport::takeResume(m_startSpeed);
     }
 
     ~dsp_retune() { retune_transport::logGone(this); }
@@ -108,6 +114,8 @@ public:
         const t_size   frames   = chunk->get_sample_count();
         const audio_sample * data = chunk->get_data();
         if (channels == 0 || rate == 0 || frames == 0 || data == NULL) return true;
+
+        if (retune_output::active()) { standAside(true); return true; }
 
         Params params;
         {
@@ -183,6 +191,7 @@ public:
     //! on what was being heard part way through a stop, when the platter spins
     //! up from the speed it was heard turning.
     void flush() override {
+        if (retune_output::active()) { standAside(false); return; }
         double heard = 0.0;
         const bool resume = retune_transport::takeResume(heard);
         backToRunning();
@@ -252,6 +261,18 @@ private:
     void logChunk() {
         retune_transport::logChunk(this, m_made, m_rs.position(), m_rs.speed(), m_rs.fed(),
                                    get_latency());
+    }
+
+    //! The output has the speed: plays out what is held (at a seek, drops it)
+    //! and forgets the format, so a return to the DSP starts afresh.
+    void standAside(bool playOut) {
+        m_startPending = false;
+        if (m_channels == 0) return;
+        if (playOut) drainInto();
+        m_channels = 0;
+        m_rate = 0;
+        backToRunning();
+        retune_transport::logGone(this);
     }
 
     void backToRunning() {

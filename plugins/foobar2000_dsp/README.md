@@ -3584,6 +3584,27 @@ buffer-length late. Around 200 ms of buffer (Preferences / Output / Buffer
 length, which WASAPI handles comfortably) makes everything feel immediate with
 no seek at all.
 
+**The Retune output** (`foo_dsp_retune/retune_output.{h,cpp}`) is the other
+way to keep a long buffer: everything is heard about 100 ms after you touch it,
+with no seek at all. Retune registers an output with one device in front of
+each device of every other output ("Retune > WASAPI (shared) : Speakers" and so
+on) in Preferences / Output. It opens the real device with a 100 ms buffer and
+keeps foobar2000's buffer itself, as music not yet resampled, so the speed is
+applied after the buffer instead of before it. It resamples only as much as the
+device asks for, feeding the resampler in proportion to the speed so that a
+nearly stopped platter does not run ahead. At a standstill it plays silence and
+stops taking from its queue. The queue fills and foobar2000 waits, and a start
+carries on from the very next sample. The pause follows the standstill by
+100 ms plus 150 ms, not a buffer-length. A start from a pause by hand drops the
+100 ms the device was holding instead of seeking. The setting is still the
+DSP's, read from the chain. While the output is open the DSP passes everything
+through and leaves the commands alone. With Retune out of the chain the output
+plays at 0 %, but the stop button still works. With any other output selected,
+none of this applies and the DSP works as described above. The device ids are a
+hash of the real output's and device's, so the choice survives a restart.
+Bit depth and dither pass through to the real device, and so do its forced
+sample rate or channel mask, if it has one.
+
 The command is process-wide, so a conversion running the same DSP chain at the
 moment of a press would follow it too.
 

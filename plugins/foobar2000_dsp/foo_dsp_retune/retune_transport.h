@@ -24,6 +24,10 @@
  *  dip mid-stop, and nothing at all from a standstill. Below that, or on a
  *  stream that cannot seek, the command simply waits its turn.
  *
+ *  With the Retune output open (retune_output.h) none of that is needed: the
+ *  speed is applied after the buffer, so commands are heard at once, nothing
+ *  seeks, and the pause follows the standstill by the device's short buffer.
+ *
  *  One command for the whole process, as there is one playback chain. A
  *  converter running the same chain at the time would follow it too.
  * ======================================== */
