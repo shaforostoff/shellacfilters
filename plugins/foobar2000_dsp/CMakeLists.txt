@@ -5,7 +5,7 @@
 #   cmake -S . -B build/x86 -A Win32
 #   cmake --build build/x86 --config Release
 #
-# macOS (declick, dehum and paraeq; decrackle is Windows only):
+# macOS (declick, dehum, paraeq and retune; decrackle is Windows only):
 #   cmake -S . -B build/mac -DCMAKE_BUILD_TYPE=Release
 #   cmake --build build/mac
 #
@@ -193,6 +193,7 @@ endif()
 add_subdirectory(foo_dsp_declick)
 add_subdirectory(foo_dsp_dehum)
 add_subdirectory(foo_dsp_paraeq)
+add_subdirectory(foo_dsp_retune)
 
 option(FOO_DSP_BUILD_TESTS "Build the DSP verification harness" ON)
 if(FOO_DSP_BUILD_TESTS)

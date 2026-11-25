@@ -11,7 +11,7 @@
 #     foo_dsp_dehum-<version>-mac.fb2k-component
 #       mac/foo_dsp_dehum.component      universal: Apple Silicon and Intel
 #
-# Three of the four components are ported: declick, dehum and paraeq.
+# Four of the five components are ported: declick, dehum, paraeq and retune.
 # Decrackle is Windows only.
 #
 # mac/ is where foobar2000 for Mac looks, and every other platform ignores a
@@ -31,9 +31,9 @@
 # Usage:
 #     scripts/build_release_macos.sh [options] [component...]
 #
-#     component             foo_dsp_declick, foo_dsp_dehum or foo_dsp_paraeq,
+#     component             foo_dsp_declick, foo_dsp_dehum, foo_dsp_paraeq or foo_dsp_retune,
 #                           or the same without the foo_dsp_ prefix.
-#                           Default: all three.
+#                           Default: all four.
 #     -a, --arch <list>     architectures to build, comma separated:
 #                           arm64, x86_64, or both. Default: both, which is
 #                           what makes the bundles universal.
@@ -81,7 +81,7 @@ plugins="$(cd "$root/.." && pwd)"                           # plugins
 # is also what makes `--merge "$plugins/dist"` the natural thing to ask for.
 dist_dir="$plugins/dist"
 
-all_components="foo_dsp_declick foo_dsp_dehum foo_dsp_paraeq"
+all_components="foo_dsp_declick foo_dsp_dehum foo_dsp_paraeq foo_dsp_retune"
 
 arch_list="arm64,x86_64"
 configuration="Release"
