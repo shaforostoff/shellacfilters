@@ -140,16 +140,17 @@ const int    kGridDbCount = (int)(sizeof(kGridDb) / sizeof(kGridDb[0]));
 
 const NSTimeInterval kPushInterval = 0.025;
 
-enum { kBtnEngage = 0, kBtnBypass, kBtnFlatten, kBtnReset, kBtnCount };
+// Calibrate only when the host can measure the room (-editorCanCalibrate).
+enum { kBtnEngage = 0, kBtnBypass, kBtnFlatten, kBtnReset, kBtnCalibrate, kBtnCount };
 
 NSString * const kBtnText[kBtnCount] = {
-    @"Add to DSP chain", @"Bypass", @"Flatten", @"Reset"
+    @"Add to DSP chain", @"Bypass", @"Flatten", @"Reset", @"Calibrate"
 };
 
 // Context menu commands, as NSMenuItem tags.
 enum { kIdOff = 100, kId12, kId24, kIdShelf, kIdBell,
        kIdQNarrow, kIdQWide,
-       kIdResetBand = 200, kIdFlatten, kIdResetAll, kIdBypass,
+       kIdResetBand = 200, kIdFlatten, kIdResetAll, kIdBypass, kIdCalibrate,
        kIdQFirst = 300 };
 
 // Sizes in points, which on a Mac are what the Windows editor's 96-dpi pixels
@@ -326,6 +327,21 @@ bool emptyRect(NSRect r) {
         return [host editorEngaged];
     }
     return YES;
+}
+
+- (BOOL)askCanCalibrate {
+    id<FooDspParaEQEditorHost> host = _host;
+    return host != nil && [host respondsToSelector:@selector(editorCanCalibrate)]
+        && [host respondsToSelector:@selector(editorCalibrate)]
+        && [host editorCanCalibrate];
+}
+
+//! The footer button and the context menu item. The measurement window is
+//! not modal; what it applies comes back through -takeParams:.
+- (void)calibrate {
+    [self flushPush];
+    id<FooDspParaEQEditorHost> host = _host;
+    if ([self askCanCalibrate]) [host editorCalibrate];
 }
 
 - (BOOL)hasFocus {
@@ -509,6 +525,7 @@ bool emptyRect(NSRect r) {
 
         for (int b = 0; b < kBtnCount; b++) {
             if (b == kBtnEngage && _engaged) continue;
+            if (b == kBtnCalibrate && ![self askCanCalibrate]) continue;
             const CGFloat w = [self textWidth:kBtnText[b]] + padX * 2.0;
             if (x + w > NSMaxX(_foot)) break;
             _button[b] = NSMakeRect(x, _foot.origin.y, w, _foot.size.height);
@@ -1136,6 +1153,9 @@ static void frameRect(NSRect r, NSColor * c) {
             if ([host respondsToSelector:@selector(editorEngage)]) [host editorEngage];
             [self refreshEngaged];
             return;
+        case kBtnCalibrate:
+            [self calibrate];
+            return;
         case kBtnBypass:  _params.bypass = !_params.bypass; break;
         case kBtnFlatten: [self flatten]; break;
         default:          _params = Params::defaults(); break;
@@ -1433,6 +1453,10 @@ static void frameRect(NSRect r, NSColor * c) {
     [self addItem:@"Bypass" tag:kIdBypass on:_params.bypass to:menu];
     [self addItem:@"Flatten all gains" tag:kIdFlatten on:NO to:menu];
     [self addItem:@"Reset everything" tag:kIdResetAll on:NO to:menu];
+    if ([self askCanCalibrate]) {
+        [menu addItem:[NSMenuItem separatorItem]];
+        [self addItem:@"Calibrate to the room…" tag:kIdCalibrate on:NO to:menu];
+    }
 
     return menu;
 }
@@ -1457,6 +1481,7 @@ static void frameRect(NSRect r, NSColor * c) {
         case kIdBypass:    _params.bypass = !_params.bypass; break;
         case kIdFlatten:   [self flatten]; break;
         case kIdResetAll:  _params = Params::defaults(); break;
+        case kIdCalibrate: [self calibrate]; return;
         default: return;
         }
     }
