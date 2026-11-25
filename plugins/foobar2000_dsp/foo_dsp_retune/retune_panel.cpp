@@ -31,6 +31,8 @@ const UINT_PTR kTimerPush = 1;
 const DWORD kPushIntervalMs = 25;
 const int kIdButton = 100;
 const int kIdTransport = 101;
+const int kIdKeyDown = 102;
+const int kIdKeyUp = 103;
 
 bool g_classRegistered = false;
 
@@ -162,6 +164,11 @@ HWND Panel::create(HWND parent, const RECT & rc, int id, float percent) {
         retune_transport::addListener(&Panel::transportChanged, this);
         m_listening = true;
     }
+    // Hidden until the host hands over a key.
+    m_keyDown = CreateWindowExW(0, L"BUTTON", L"", WS_CHILD | WS_TABSTOP | BS_PUSHBUTTON,
+                                0, 0, 0, 0, m_wnd, (HMENU)(INT_PTR)kIdKeyDown, thisModule(), NULL);
+    m_keyUp   = CreateWindowExW(0, L"BUTTON", L"", WS_CHILD | WS_TABSTOP | BS_PUSHBUTTON,
+                                0, 0, 0, 0, m_wnd, (HMENU)(INT_PTR)kIdKeyUp, thisModule(), NULL);
     if (m_editPct)   SetWindowSubclass(m_editPct,   &Panel::editProc, 1, (DWORD_PTR)this);
     if (m_editCents) SetWindowSubclass(m_editCents, &Panel::editProc, 2, (DWORD_PTR)this);
     if (m_editPct)   SendMessageW(m_editPct,   EM_SETLIMITTEXT, 24, 0);
@@ -217,11 +224,45 @@ void Panel::refreshTransport() {
     EnableWindow(m_transport, editable() && m_engaged && retune_transport::available());
 }
 
+void Panel::setKeySteps(bool have, const retune::KeyStep & down, const retune::KeyStep & up) {
+    wchar_t textDown[32] = L"", textUp[32] = L"";
+    if (have) {
+        m_keyDownPct = (float)clampValue(down.percent);
+        m_keyUpPct   = (float)clampValue(up.percent);
+        _snwprintf_s(textDown, 32, _TRUNCATE, L"%hs  %+.2f%%",
+                     retune::keyName(down.root, down.minor), (double)m_keyDownPct);
+        _snwprintf_s(textUp, 32, _TRUNCATE, L"%hs  %+.2f%%",
+                     retune::keyName(up.root, up.minor), (double)m_keyUpPct);
+    }
+    wchar_t cur[32];
+    bool changed = (have != m_haveKeys);
+    if (m_keyDown) {
+        GetWindowTextW(m_keyDown, cur, 32);
+        if (wcscmp(cur, textDown) != 0) { SetWindowTextW(m_keyDown, textDown); changed = true; }
+    }
+    if (m_keyUp) {
+        GetWindowTextW(m_keyUp, cur, 32);
+        if (wcscmp(cur, textUp) != 0) { SetWindowTextW(m_keyUp, textUp); changed = true; }
+    }
+    m_haveKeys = have;
+    if (!changed) return;
+    layout();
+    refreshKeyButtons();
+    if (m_wnd) InvalidateRect(m_wnd, NULL, TRUE);
+}
+
+void Panel::refreshKeyButtons() {
+    const int show = m_haveKeys ? SW_SHOWNA : SW_HIDE;
+    if (m_keyDown) { ShowWindow(m_keyDown, show); EnableWindow(m_keyDown, editable()); }
+    if (m_keyUp)   { ShowWindow(m_keyUp, show);   EnableWindow(m_keyUp, editable()); }
+}
+
 void Panel::refreshEditMode() {
     const bool on = editable();
     if (m_editPct)   EnableWindow(m_editPct, on);
     if (m_editCents) EnableWindow(m_editCents, on);
     if (m_button)    EnableWindow(m_button, on);
+    refreshKeyButtons();
     refreshTransport();
     if (m_wnd) InvalidateRect(m_wnd, NULL, TRUE);
 }
@@ -326,6 +367,8 @@ void Panel::theme() {
     if (m_editCents) SendMessageW(m_editCents, WM_SETFONT, (WPARAM)m_font, TRUE);
     if (m_button)    SendMessageW(m_button,    WM_SETFONT, (WPARAM)m_font, TRUE);
     if (m_transport) SendMessageW(m_transport, WM_SETFONT, (WPARAM)m_font, TRUE);
+    if (m_keyDown)   SendMessageW(m_keyDown,   WM_SETFONT, (WPARAM)m_font, TRUE);
+    if (m_keyUp)     SendMessageW(m_keyUp,     WM_SETFONT, (WPARAM)m_font, TRUE);
 }
 
 void Panel::layout() {
@@ -334,7 +377,7 @@ void Panel::layout() {
     GetClientRect(m_wnd, &client);
     const int W = client.right, H = client.bottom;
 
-    SIZE szPct, szCents, szUP, szUC, szBtn, szStop, szStart;
+    SIZE szPct, szCents, szUP, szUC, szBtn, szStop, szStart, szKD, szKU;
     int th = 14;
     {
         const HDC dc = GetDC(m_wnd);
@@ -346,6 +389,11 @@ void Panel::layout() {
         szBtn   = textSize(dc, kButtonText);
         szStop  = textSize(dc, kStopText);
         szStart = textSize(dc, kStartText);
+        wchar_t t[32];
+        t[0] = 0; if (m_keyDown) GetWindowTextW(m_keyDown, t, 32);
+        szKD = textSize(dc, t);
+        t[0] = 0; if (m_keyUp) GetWindowTextW(m_keyUp, t, 32);
+        szKU = textSize(dc, t);
         TEXTMETRICW tm;
         if (GetTextMetricsW(dc, &tm)) th = tm.tmHeight;
         SelectObject(dc, old);
@@ -359,36 +407,58 @@ void Panel::layout() {
     const int btnW = m_engaged ? 0 : szBtn.cx + scale(20);
     const int btnH = boxH;
     const int tw = m_transport ? (szStop.cx > szStart.cx ? szStop.cx : szStart.cx) + scale(24) : 0;
+    // The key buttons sit in a row of their own under the two fields, the
+    // slow-down left and the speed-up right, each at least half the fields'
+    // width so the pair lines up with them.
+    int kdW = 0, kuW = 0;
+    if (m_haveKeys) {
+        const int half = (blockW - gap) / 2;
+        kdW = szKD.cx + scale(16); if (kdW < half) kdW = half;
+        kuW = szKU.cx + scale(16); if (kuW < half) kuW = half;
+    }
+    const int keysW = m_haveKeys ? kdW + gap + kuW : 0;
+    const int colW = keysW > blockW ? keysW : blockW;      // fields over keys
+    const int colH = boxH + (m_haveKeys ? gap + btnH : 0);
     m_thumbR = scale(7);
 
-    const int rowNeed = blockW + (btnW ? btnW + sep : 0) + (tw ? tw + sep : 0) + sep + scale(120);
-    const bool oneRow = (W - 2 * m >= rowNeed) || (H < boxH + 2 * m_thumbR + 3 * m);
+    const int rowNeed = colW + (btnW ? btnW + sep : 0) + (tw ? tw + sep : 0) + sep + scale(120);
+    const bool oneRow = (W - 2 * m >= rowNeed) || (H < colH + 2 * m_thumbR + 3 * m);
 
-    int blockX, blockY, btnX = 0, btnY = 0, trackL, trackR, trackCy, tX, tY;
+    int blockX, blockY, btnX = 0, btnY = 0, trackL, trackR, trackCy, tX, tY, kdX, kuX, kY;
     if (oneRow) {
         // [Stop]  slider  [Add to DSP chain]  [field] %  [field] cents
+        //                                     [Gm -3.72%] [G#m +2.01%]
         const int cy = H / 2;
+        const int colX = W - m - colW;
+        const int colY = cy - colH / 2;
         blockX = W - m - blockW;
-        blockY = cy - boxH / 2;
-        btnX = blockX - sep - btnW;
+        blockY = colY;
+        kY = colY + boxH + gap;
+        kuX = W - m - kuW;
+        kdX = kuX - gap - kdW;
+        btnX = colX - sep - btnW;
         btnY = cy - btnH / 2;
         tX = m;
         tY = btnY;
         trackL = tw ? m + tw + sep : m;
-        trackR = (btnW ? btnX : blockX) - sep;
+        trackR = (btnW ? btnX : colX) - sep;
         trackCy = cy;
     } else {
         blockX = m;
         blockY = m;
         // [field] %  [field] cents      [Add to DSP chain] [Stop]
+        // [Gm -3.72%] [G#m +2.01%]
         //                    slider
         tX = W - m - tw;
         tY = m;
         btnX = tX - (tw ? gap : 0) - btnW;
         btnY = m;
+        kY = m + boxH + gap;
+        kdX = m;
+        kuX = kdX + kdW + gap;
         trackL = m;
         trackR = W - m;
-        const int top = m + boxH;
+        const int top = m + colH;
         trackCy = top + (H - top) / 2;
     }
 
@@ -414,6 +484,8 @@ void Panel::layout() {
         MoveWindow(m_editCents, m_centsBox.left + inX, m_centsBox.top + inY,
                    boxCentsW - 2 * inX, th, TRUE);
     if (m_transport) MoveWindow(m_transport, tX, tY, tw, btnH, TRUE);
+    if (m_keyDown && kdW) MoveWindow(m_keyDown, kdX, kY, kdW, btnH, TRUE);
+    if (m_keyUp && kuW)   MoveWindow(m_keyUp, kuX, kY, kuW, btnH, TRUE);
     if (m_button) {
         if (btnW) {
             MoveWindow(m_button, btnX, btnY, btnW, btnH, TRUE);
@@ -595,6 +667,7 @@ LRESULT CALLBACK Panel::wndProc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
         SetWindowLongPtrW(wnd, GWLP_USERDATA, 0);
         self->m_wnd = NULL;
         self->m_editPct = self->m_editCents = self->m_button = NULL;
+        self->m_transport = self->m_keyDown = self->m_keyUp = NULL;
     }
     return r;
 }
@@ -638,6 +711,15 @@ LRESULT Panel::handle(UINT msg, WPARAM wp, LPARAM lp) {
             flushPush();
             retune_transport::toggle();
             refreshTransport();
+            SetFocus(m_wnd);
+            return 0;
+        }
+        if ((LOWORD(wp) == kIdKeyDown || LOWORD(wp) == kIdKeyUp) && HIWORD(wp) == BN_CLICKED) {
+            if (m_haveKeys && editable()) {
+                setValue(LOWORD(wp) == kIdKeyUp ? m_keyUpPct : m_keyDownPct, true);
+                flushPush();
+                updateFields(true);
+            }
             SetFocus(m_wnd);
             return 0;
         }

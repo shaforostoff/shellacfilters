@@ -512,4 +512,151 @@ template class ResamplerT<double>;
 
 static_assert(ResamplerT<float>::kZeros == kZeros, "one kernel length");
 
+// ---------------------------------------------------------------------------
+// Onto a key
+// ---------------------------------------------------------------------------
+
+namespace {
+
+//! Down to plain lower-case ASCII without spaces, a comma as the point and
+//! U+2212 as a minus; sharps and flats as # and b. False if anything else
+//! non-ASCII is in it or it is too long.
+bool plainText(const char * text, char * buf, size_t cap, size_t & n, bool keepCase) {
+    n = 0;
+    if (text == NULL) return false;
+    for (const unsigned char * p = (const unsigned char *)text; *p; ++p) {
+        unsigned char c = *p;
+        if (c == 0xC2 && p[1] == 0xA0) { ++p; continue; }
+        if (c == 0xE2 && p[1] == 0x88 && p[2] == 0x92) { p += 2; c = '-'; }
+        else if (c == 0xE2 && p[1] == 0x99 && p[2] == 0xAF) { p += 2; c = '#'; }
+        else if (c == 0xE2 && p[1] == 0x99 && p[2] == 0xAD) { p += 2; c = 'b'; }
+        if (c == ' ' || c == '\t') continue;
+        if (c == ',') c = '.';
+        if (c >= 0x80 || n + 1 >= cap) return false;
+        if (!keepCase && c >= 'A' && c <= 'Z') c = (unsigned char)(c - 'A' + 'a');
+        buf[n++] = (char)c;
+    }
+    buf[n] = 0;
+    return n > 0;
+}
+
+//! Sign, digits, an optional point and more digits, all of buf[0, n).
+bool plainNumber(const char * buf, size_t n, double & out) {
+    size_t i = 0;
+    bool neg = false;
+    if (i < n && (buf[i] == '+' || buf[i] == '-')) { neg = (buf[i] == '-'); ++i; }
+    double v = 0.0;
+    int digits = 0;
+    while (i < n && buf[i] >= '0' && buf[i] <= '9') { v = v * 10.0 + (buf[i] - '0'); ++i; ++digits; }
+    if (i < n && buf[i] == '.') {
+        ++i;
+        double scale = 0.1;
+        while (i < n && buf[i] >= '0' && buf[i] <= '9') {
+            v += (buf[i] - '0') * scale; scale *= 0.1; ++i; ++digits;
+        }
+    }
+    if (i != n || digits == 0 || digits > 12) return false;
+    out = neg ? -v : v;
+    return true;
+}
+
+int mod12(int x) { return ((x % 12) + 12) % 12; }
+
+} // anonymous namespace
+
+bool parseKey(const char * text, int & root, bool & minor) {
+    char buf[32];
+    size_t n = 0;
+    if (!plainText(text, buf, sizeof(buf), n, true)) return false;
+
+    // Camelot (1A-12A minor, 1B-12B major; 8B is C) and Open Key (1m-12m,
+    // 1d-12d; 1d is C), both a fifth per step.
+    if (buf[0] >= '0' && buf[0] <= '9') {
+        size_t i = 0;
+        int num = 0;
+        while (i < n && buf[i] >= '0' && buf[i] <= '9' && i < 2) num = num * 10 + (buf[i++] - '0');
+        if (i + 1 != n || num < 1 || num > 12) return false;
+        const char s = buf[i];
+        int open;   // the Open Key number, 1 = C major / A minor
+        if (s == 'A' || s == 'a' || s == 'B' || s == 'b') {
+            open = mod12(num - 8) + 1;
+            minor = (s == 'A' || s == 'a');
+        } else if (s == 'm' || s == 'M' || s == 'd' || s == 'D') {
+            open = num;
+            minor = (s == 'm' || s == 'M');
+        } else {
+            return false;
+        }
+        root = mod12(7 * (open - 1) + (minor ? 9 : 0));
+        return true;
+    }
+
+    static const int letters[7] = { 9, 11, 0, 2, 4, 5, 7 };   // A..G
+    char l = buf[0];
+    if (l >= 'a' && l <= 'g') l = (char)(l - 'a' + 'A');
+    if (l < 'A' || l > 'G') return false;
+    int r = letters[l - 'A'];
+    size_t i = 1;
+    if (i < n && buf[i] == '#') { ++r; ++i; }
+    else if (i < n && buf[i] == 'b') { --r; ++i; }
+
+    // What is left says the mode: nothing, maj, major or a lone capital M is
+    // major; m, min or minor is minor.
+    const char * rest = buf + i;
+    if (strcmp(rest, "M") == 0) { minor = false; root = mod12(r); return true; }
+    char low[16];
+    size_t k = 0;
+    for (; rest[k] && k + 1 < sizeof(low); ++k)
+        low[k] = (rest[k] >= 'A' && rest[k] <= 'Z') ? (char)(rest[k] - 'A' + 'a') : rest[k];
+    if (rest[k]) return false;
+    low[k] = 0;
+    if (strcmp(low, "") == 0 || strcmp(low, "maj") == 0 || strcmp(low, "major") == 0) minor = false;
+    else if (strcmp(low, "m") == 0 || strcmp(low, "min") == 0 || strcmp(low, "minor") == 0) minor = true;
+    else return false;
+    root = mod12(r);
+    return true;
+}
+
+bool parseTuning(const char * text, double & centsOut) {
+    char buf[64];
+    size_t n = 0;
+    if (!plainText(text, buf, sizeof(buf), n, false)) return false;
+    bool hz = false;
+    if (n >= 2 && buf[n - 2] == 'h' && buf[n - 1] == 'z') { hz = true; n -= 2; }
+    double v = 0.0;
+    if (!plainNumber(buf, n, v)) return false;
+    if (!hz && v >= 400.0 && v <= 480.0) hz = true;
+    if (hz) {
+        if (v < 220.0 || v > 880.0) return false;
+        v = 1200.0 * log2(v / 440.0);
+    }
+    if (!(v >= -1200.0 && v <= 1200.0)) return false;
+    centsOut = v;
+    return true;
+}
+
+const char * keyName(int root, bool minor) {
+    static const char * const major[12] =
+        { "C", "Db", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B" };
+    static const char * const minr[12] =
+        { "Cm", "C#m", "Dm", "Ebm", "Em", "Fm", "F#m", "Gm", "G#m", "Am", "Bbm", "Bm" };
+    return minor ? minr[mod12(root)] : major[mod12(root)];
+}
+
+bool keySteps(int root, bool minor, double tuningCents, KeyStep & up, KeyStep & down) {
+    if (!(tuningCents >= -1200.0 && tuningCents <= 1200.0)) return false;
+    // The track's root sits at root * 100 + tuning; a step of c lands it on
+    // a key when tuning + c is a whole number of semitones k, the key k up.
+    const double half = 0.5;
+    const int kUp   = (int)floor((tuningCents + half) / 100.0) + 1;
+    const int kDown = (int)ceil((tuningCents - half) / 100.0) - 1;
+    up.cents   = 100.0 * kUp - tuningCents;
+    down.cents = 100.0 * kDown - tuningCents;
+    up.percent   = percentOfCents(up.cents);
+    down.percent = percentOfCents(down.cents);
+    up.root = mod12(root + kUp);     up.minor = minor;
+    down.root = mod12(root + kDown); down.minor = minor;
+    return up.percent <= kMaxPercent && down.percent >= kMinPercent;
+}
+
 } // namespace retune

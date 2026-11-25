@@ -27,6 +27,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string>
 #include <vector>
 
 using retune::Resampler;
@@ -153,6 +154,75 @@ int main() {
             }
         }
         check(ok, "typed values: numbers, suffixes, comma, minus and cent signs; junk refused");
+    }
+
+    printf("onto a key\n");
+    {
+        struct K { const char * text; bool valid; int root; bool minor; };
+        const K keys[] = {
+            { "G#m", true, 8, true },   { "Dm", true, 2, true },    { "C", true, 0, false },
+            { "Bb", true, 10, false },  { "bbm", true, 10, true },  { "Ebm", true, 3, true },
+            { "F# minor", true, 6, true }, { "A maj", true, 9, false }, { "AM", true, 9, false },
+            { "Cb", true, 11, false },  { "E#m", true, 5, true },
+            { "B\xE2\x99\xAD" "m", true, 10, true }, { "C\xE2\x99\xAF", true, 1, false },
+            { "8B", true, 0, false },   { "8A", true, 9, true },    { "1A", true, 8, true },
+            { "12B", true, 4, false },  { "1d", true, 0, false },   { "1m", true, 9, true },
+            { "2d", true, 7, false },
+            { "", false, 0, false },    { "o", false, 0, false },   { "H", false, 0, false },
+            { "Cmajor7", false, 0, false }, { "13A", false, 0, false }, { "8C", false, 0, false },
+        };
+        bool ok = true;
+        for (const K & k : keys) {
+            int r = -1; bool m = false;
+            const bool got = retune::parseKey(k.text, r, m);
+            if (got != k.valid || (got && (r != k.root || m != k.minor))) {
+                printf("        \"%s\": %s %d %d\n", k.text, got ? "parsed" : "refused", r, (int)m);
+                ok = false;
+            }
+        }
+        check(ok, "key names, sharps and flats, Camelot and Open Key; junk refused");
+
+        struct T { const char * text; bool valid; double want; };
+        const T tunings[] = {
+            { "-34.4", true, -34.4 }, { "+12,5", true, 12.5 }, { "0", true, 0.0 },
+            { "\xE2\x88\x92" "8", true, -8.0 }, { "440", true, 0.0 },
+            { "432 Hz", true, -31.7667 }, { "435hz", true, -19.7857 },
+            { "", false, 0 }, { "abc", false, 0 }, { "5000", false, 0 }, { "12c", false, 0 },
+        };
+        ok = true;
+        for (const T & t : tunings) {
+            double c = 0;
+            const bool got = retune::parseTuning(t.text, c);
+            if (got != t.valid || (got && fabs(c - t.want) > 1e-3)) {
+                printf("        \"%s\": %s %.4f\n", t.text, got ? "parsed" : "refused", c);
+                ok = false;
+            }
+        }
+        check(ok, "TUNING in cents, or in hertz; junk refused");
+
+        // The D'Arienzo La cumparsita (fast) of 1971: G#m at -34.4.
+        retune::KeyStep up, down;
+        bool got = retune::keySteps(8, true, -34.4, up, down);
+        check(got && fabs(up.cents - 34.4) < 1e-9 && up.root == 8 && up.minor &&
+              fabs(down.cents + 65.6) < 1e-9 && down.root == 7 && down.minor &&
+              fabs(up.percent - 2.0068) < 1e-3 && fabs(down.percent + 3.7183) < 1e-3,
+              "G#m at -34.4 c: G#m +34.4 c (+2.01 %), Gm -65.6 c (-3.72 %)");
+        got = retune::keySteps(2, true, 19.8, up, down);
+        check(got && up.root == 3 && fabs(up.cents - 80.2) < 1e-9 &&
+              down.root == 2 && fabs(down.cents + 19.8) < 1e-9,
+              "Dm at +19.8 c: Ebm +80.2 c, Dm -19.8 c");
+        got = retune::keySteps(11, false, 0.3, up, down);
+        check(got && up.root == 0 && fabs(up.cents - 99.7) < 1e-9 &&
+              down.root == 10 && fabs(down.cents + 100.3) < 1e-9,
+              "on pitch within half a cent: the semitone either side, wrapping B to C");
+        got = retune::keySteps(0, false, 50.0, up, down);
+        check(got && up.root == 1 && fabs(up.cents - 50.0) < 1e-9 &&
+              down.root == 0 && fabs(down.cents + 50.0) < 1e-9,
+              "half way: half a semitone either way");
+        check(std::string(retune::keyName(8, true)) == "G#m" &&
+              std::string(retune::keyName(1, false)) == "Db" &&
+              std::string(retune::keyName(-1, true)) == "Bm",
+              "key names spelt as foo_bpm spells them");
     }
 
     // 2 ------------------------------------------------------------------
