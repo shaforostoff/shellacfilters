@@ -303,14 +303,35 @@ struct KeyStep {
     double percent = 0;     //!< the same as the control's setting
     int    root = 0;        //!< the key it lands on
     bool   minor = false;
+    bool   a435 = false;    //!< on the key at A=435 rather than A=440
 };
+
+//! A=435 against A=440, in cents: -19.79.
+double a435Cents();
+
+//! The year in a date tag, or 0: the first four digits in a row from 1800 to
+//! 2099, so "1941", "1941-03-12" and "12/03/1941" all give 1941 (foo_bpm's
+//! rule).
+int yearOfTag(const char * utf8);
+
+//! foo_bpm's share of tango sides still cut at A=435 in `year`, from
+//! TangoTunes' hand-set transfer pitches: 0.75 before 1939, falling through
+//! the 1939-1944 changeover, 0 from 1945. -1 for an unknown year or 1976 on.
+double eraP435(int year);
+
+//! Which A a transfer measured `tuningCents` from A=440 was most likely cut
+//! at, as foo_bpm ranks it: the nearest correction, with the year's odds
+//! worth up to 45 cents of distance. True for A=435. False - A=440 - for an
+//! unknown year, 1945 on, or no A=435 correction within 60 cents.
+bool eraA435(double tuningCents, int year);
 
 //! The nearest key above the track's pitch and the nearest below, as
 //! settings of the control. A step under half a cent counts as already there,
 //! so a track within half a cent of its key gets the semitone either side.
-//! False if either is out of the control's range, which only a TUNING far
-//! outside ±50 cents could make.
-bool keySteps(int root, bool minor, double tuningCents, KeyStep & up, KeyStep & down);
+//! `a435` puts the keys at A=435 instead of A=440. False if either is out of
+//! the control's range, which only a TUNING far outside ±50 cents could make.
+bool keySteps(int root, bool minor, double tuningCents, KeyStep & up, KeyStep & down,
+              bool a435 = false);
 
 } // namespace retune
 

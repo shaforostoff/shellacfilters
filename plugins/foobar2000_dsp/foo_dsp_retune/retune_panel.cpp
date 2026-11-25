@@ -229,10 +229,12 @@ void Panel::setKeySteps(bool have, const retune::KeyStep & down, const retune::K
     if (have) {
         m_keyDownPct = (float)clampValue(down.percent);
         m_keyUpPct   = (float)clampValue(up.percent);
-        _snwprintf_s(textDown, 32, _TRUNCATE, L"%hs  %+.2f%%",
-                     retune::keyName(down.root, down.minor), (double)m_keyDownPct);
-        _snwprintf_s(textUp, 32, _TRUNCATE, L"%hs  %+.2f%%",
-                     retune::keyName(up.root, up.minor), (double)m_keyUpPct);
+        _snwprintf_s(textDown, 32, _TRUNCATE, L"%hs%hs  %+.2f%%",
+                     retune::keyName(down.root, down.minor), down.a435 ? "@435" : "",
+                     (double)m_keyDownPct);
+        _snwprintf_s(textUp, 32, _TRUNCATE, L"%hs%hs  %+.2f%%",
+                     retune::keyName(up.root, up.minor), up.a435 ? "@435" : "",
+                     (double)m_keyUpPct);
     }
     wchar_t cur[32];
     bool changed = (have != m_haveKeys);
@@ -377,7 +379,7 @@ void Panel::layout() {
     GetClientRect(m_wnd, &client);
     const int W = client.right, H = client.bottom;
 
-    SIZE szPct, szCents, szUP, szUC, szBtn, szStop, szStart, szKD, szKU;
+    SIZE szPct, szCents, szUP, szUC, szBtn, szStop, szStart, szKD, szKU, szKMax;
     int th = 14;
     {
         const HDC dc = GetDC(m_wnd);
@@ -394,6 +396,7 @@ void Panel::layout() {
         szKD = textSize(dc, t);
         t[0] = 0; if (m_keyUp) GetWindowTextW(m_keyUp, t, 32);
         szKU = textSize(dc, t);
+        szKMax = textSize(dc, L"G#m@435  +8.88%");
         TEXTMETRICW tm;
         if (GetTextMetricsW(dc, &tm)) th = tm.tmHeight;
         SelectObject(dc, old);
@@ -421,7 +424,20 @@ void Panel::layout() {
     const int colH = boxH + (m_haveKeys ? gap + btnH : 0);
     m_thumbR = scale(7);
 
-    const int rowNeed = colW + (btnW ? btnW + sep : 0) + (tw ? tw + sep : 0) + sep + scale(120);
+    // One row or stacked is decided on the widest key labels there can be
+    // ("G#m@435  +8.88%"), not this track's, so the layout does not flip
+    // from one track to the next; only the slider's length follows them.
+    // Where keys are offered at all - the main window's control - since a
+    // dialog never gets them.
+    int colWMax = blockW;
+    if (m_transport) {
+        int kMaxW = szKMax.cx + scale(16);
+        const int half = (blockW - gap) / 2;
+        if (kMaxW < half) kMaxW = half;
+        if (2 * kMaxW + gap > colWMax) colWMax = 2 * kMaxW + gap;
+    }
+    if (colW > colWMax) colWMax = colW;
+    const int rowNeed = colWMax + (btnW ? btnW + sep : 0) + (tw ? tw + sep : 0) + sep + scale(60);
     const bool oneRow = (W - 2 * m >= rowNeed) || (H < colH + 2 * m_thumbR + 3 * m);
 
     int blockX, blockY, btnX = 0, btnY = 0, trackL, trackR, trackCy, tX, tY, kdX, kuX, kY;

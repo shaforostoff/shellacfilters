@@ -22,7 +22,8 @@
  *
  *  And where the host hands it a key (setKeySteps), two buttons either side
  *  of the slider that set the speed putting the track on the nearest key
- *  below and the nearest above it: "Gm -3.72%" and "G#m +2.01%".
+ *  below and the nearest above it: "Gm -3.72%" and "G#m +2.01%", or
+ *  "G#m@435 +0.85%" where the keys are at A=435 for the year.
  *
  *  Changes reach the host at most every 25 ms while a drag or a held key is
  *  under way, and at once when it ends.
