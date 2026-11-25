@@ -158,9 +158,16 @@ bool parseValue(const char * text, bool centsField, double & percentOut) {
 }
 
 void Params::sanitize() {
-    if (!(percent == percent)) percent = 0.0f;
+    const Params d = defaults();
+    if (!(percent == percent)) percent = d.percent;
     if (percent < (float)kMinPercent) percent = (float)kMinPercent;
     if (percent > (float)kMaxPercent) percent = (float)kMaxPercent;
+    if (!(stopSeconds == stopSeconds)) stopSeconds = d.stopSeconds;
+    if (stopSeconds < (float)kMinStopSeconds) stopSeconds = (float)kMinStopSeconds;
+    if (stopSeconds > (float)kMaxStopSeconds) stopSeconds = (float)kMaxStopSeconds;
+    if (!(startSeconds == startSeconds)) startSeconds = d.startSeconds;
+    if (startSeconds < (float)kMinStartSeconds) startSeconds = (float)kMinStartSeconds;
+    if (startSeconds > (float)kMaxStartSeconds) startSeconds = (float)kMaxStartSeconds;
 }
 
 template <typename S>
@@ -171,7 +178,8 @@ int ResamplerT<S>::maxHalfWidth() {
 template <typename S>
 ResamplerT<S>::ResamplerT()
     : m_channels(0), m_rate(44100.0), m_target(1.0), m_step(1.0), m_glide(0.0),
-      m_ipos(0), m_frac(0.0), m_frames(0), m_hwMax(maxHalfWidth())
+      m_rampLeft(0), m_rampInc(0.0), m_gainRef(0.0), m_ipos(0), m_frac(0.0), m_frames(0), m_dropped(0),
+      m_hwMax(maxHalfWidth())
 {
     kernel();   // build the table here rather than on the audio thread
 }
@@ -184,7 +192,7 @@ void ResamplerT<S>::configure(unsigned channels, double sampleRate, double ratio
     m_target = clampRatio(ratio);
     m_w.assign((size_t)(2 * m_hwMax + 2), S(0));
     m_buf.assign((size_t)(m_hwMax * 4 + 8192) * channels, S(0));
-    reset();
+    reset(m_target);
 }
 
 template <typename S>
@@ -193,8 +201,28 @@ void ResamplerT<S>::setRatio(double ratio) {
 }
 
 template <typename S>
-void ResamplerT<S>::reset() {
+void ResamplerT<S>::rampTo(double ratio, double seconds, double fullSpeed) {
+    const double hi = ratioOfPercent(kMaxPercent);
+    if (!(ratio >= 0.0)) ratio = 0.0;
+    if (ratio > hi) ratio = hi;
+    m_target = ratio;
+    m_gainRef = fullSpeed > 0.0 ? fullSpeed : 0.0;
+    const double n = floor(seconds * m_rate + 0.5);
+    if (!(n >= 1.0)) {
+        m_step = ratio;
+        m_rampLeft = 0;
+        return;
+    }
+    m_rampLeft = (size_t)n;
+    m_rampInc = (ratio - m_step) / n;
+}
+
+template <typename S>
+void ResamplerT<S>::reset(double ratio) {
+    m_target = clampRatio(ratio);
     m_step = m_target;
+    m_rampLeft = 0;
+    m_gainRef = 0.0;
     // History of silence ahead of the first frame, so the first output is
     // centred on the first input frame and nothing is lost at the start.
     m_frames = (size_t)m_hwMax;
@@ -203,17 +231,33 @@ void ResamplerT<S>::reset() {
     if (n) memset(&m_buf[0], 0, n * sizeof(S));
     m_ipos = (size_t)m_hwMax;
     m_frac = 0.0;
+    m_dropped = 0;
+}
+
+template <typename S>
+void ResamplerT<S>::startFrom(double speed, double ratio, double seconds) {
+    reset(ratio);
+    const double full = m_target;
+    if (!(speed >= 0.0)) speed = 0.0;
+    if (speed >= full) return;              // already there: just running
+    m_step = speed;
+    rampTo(full, seconds, full);
 }
 
 template <typename S>
 double ResamplerT<S>::latencyFrames() const {
     const double held = (double)m_frames - (double)m_ipos - m_frac;
-    return held > 0.0 ? held / m_step : 0.0;
+    // Stopped or nearly, held input has no duration in output terms; count
+    // it at full speed, which is what playing it out will take.
+    return held > 0.0 ? held / (m_step > 0.25 ? m_step : 1.0) : 0.0;
 }
 
 template <typename S>
 size_t ResamplerT<S>::process(const S * in, size_t frames, std::vector<S> & out) {
     if (m_channels == 0) return 0;
+    // Stopped, input is held for the start; past 20 s of it the host has
+    // plainly not paused, and the rest is let go rather than kept forever.
+    if (frames && stopped() && (double)m_frames > 20.0 * m_rate) frames = 0;
     if (frames) {
         const size_t need = (m_frames + frames) * m_channels;
         if (m_buf.size() < need) m_buf.resize(need);
@@ -244,28 +288,35 @@ size_t ResamplerT<S>::run(size_t limitFrames, std::vector<S> & out) {
     const unsigned ch = m_channels;
     const size_t start = out.size();
 
-    // Room for every output the held frames could make, so the loop writes
-    // through a pointer rather than growing the vector a frame at a time.
+    // Room for what the held frames make at the slower of the two ratios in
+    // play, so the loop writes through a pointer; grown if a ramp towards 0
+    // makes more than that.
     {
         const double held = (double)m_frames - (double)m_ipos - m_frac;
-        const double slowest = (m_step < m_target) ? m_step : m_target;
+        double slowest = (m_step < m_target) ? m_step : m_target;
+        if (slowest < 0.25) slowest = 0.25;
         const size_t most = held > 0.0 ? (size_t)(held / slowest) + 2 : 0;
         out.resize(start + most * ch);
     }
-    const size_t capacity = (out.size() - start) / ch;
+    size_t capacity = (out.size() - start) / ch;
 
     const float * const T = kernel();
     S * const w = m_w.data();
     size_t produced = 0;
 
-    while (produced < capacity) {
+    for (;;) {
+        if (stopped()) break;
         const size_t ip = m_ipos;
         if (ip >= limitFrames) break;
         const double frac = m_frac;
 
+        if (produced == capacity) {
+            capacity = capacity * 2 + 1024;
+            out.resize(start + capacity * ch);
+        }
         S * const o = &out[start + produced * ch];
 
-        if (frac == 0.0 && m_step == 1.0 && m_target == 1.0) {
+        if (frac == 0.0 && m_step == 1.0 && m_target == 1.0 && m_gainRef == 0.0) {
             // Unity on a whole frame: the input, untouched.
             if (ip >= m_frames) break;
             memcpy(o, &m_buf[ip * ch], ch * sizeof(S));
@@ -276,7 +327,11 @@ size_t ResamplerT<S>::run(size_t limitFrames, std::vector<S> & out) {
 
             const int taps = 2 * hw;
             const double scale = cut * kL;
-            const float fcut = (float)cut;
+            // The level following the speed during a ramp folds into the
+            // weights, so it costs nothing per channel.
+            double gain = 1.0;
+            if (m_gainRef > 0.0 && m_step < m_gainRef) gain = m_step / m_gainRef;
+            const float fcut = (float)(cut * gain);
             for (int k = 0; k < taps; ++k) {
                 const double t = (double)(k - hw + 1) - frac;
                 const double x = (t < 0.0 ? -t : t) * scale;
@@ -316,7 +371,15 @@ size_t ResamplerT<S>::run(size_t limitFrames, std::vector<S> & out) {
         m_ipos += (size_t)whole;
         m_frac -= whole;
 
-        if (m_step != m_target) {
+        if (m_rampLeft) {
+            if (--m_rampLeft == 0) {
+                m_step = m_target;
+                if (m_target > 0.0) m_gainRef = 0.0;   // up to speed: level is the music's again
+            } else {
+                m_step += m_rampInc;
+                if (m_step < 0.0) m_step = 0.0;
+            }
+        } else if (m_step != m_target) {
             m_step += (m_target - m_step) * m_glide;
             const double d = m_target - m_step;
             if (d < 1e-9 && d > -1e-9) m_step = m_target;
@@ -337,6 +400,65 @@ void ResamplerT<S>::discardConsumed() {
     if (keep) memmove(&m_buf[0], &m_buf[drop * m_channels], keep * m_channels * sizeof(S));
     m_frames = keep;
     m_ipos -= drop;
+    m_dropped += drop;
+}
+
+// ---------------------------------------------------------------------------
+
+void PositionLog::add(double out, double src, double speed) {
+    if (m_count) {
+        LogPoint & prev = m_ring[(m_head + kCapacity - 1) % kCapacity];
+        if (out < prev.out) return;
+        if (out == prev.out) { prev.src = src; prev.speed = speed; return; }
+    }
+    LogPoint & p = m_ring[m_head];
+    p.out = out; p.src = src; p.speed = speed;
+    m_head = (m_head + 1) % kCapacity;
+    if (m_count < kCapacity) ++m_count;
+}
+
+bool PositionLog::at(double out, double & src, double & speed) const {
+    if (m_count == 0) return false;
+    if (out < get(0).out || out > get(m_count - 1).out) return false;
+    // The newest points are the ones asked about; binary search all the same.
+    size_t lo = 0, hi = m_count - 1;
+    while (hi - lo > 1) {
+        const size_t mid = (lo + hi) / 2;
+        if (get(mid).out <= out) lo = mid; else hi = mid;
+    }
+    const LogPoint & a = get(lo);
+    const LogPoint & b = get(hi);
+    const double span = b.out - a.out;
+    const double t = span > 0.0 ? (out - a.out) / span : 0.0;
+    src   = a.src   + (b.src   - a.src)   * t;
+    speed = a.speed + (b.speed - a.speed) * t;
+    return true;
+}
+
+bool PositionLog::last(LogPoint & p) const {
+    if (m_count == 0) return false;
+    p = get(m_count - 1);
+    return true;
+}
+
+bool cancelPoint(const PositionLog & log, double rate, double fed, double latencySeconds,
+                 double reportedSeconds, double bufferSeconds,
+                 double & seekSeconds, double & speed) {
+    LogPoint now;
+    if (!(rate > 0.0) || !(bufferSeconds > 0.0) || !log.last(now)) return false;
+    double src = 0.0, s = 0.0;
+    if (!log.at(now.out - bufferSeconds * rate, src, s)) return false;
+    const double t = reportedSeconds + latencySeconds + bufferSeconds - (fed - src) / rate;
+    // Slower than the report assumes, the heard position is ahead of it, by
+    // the whole buffer at a standstill; faster, behind it, by a fifth of the
+    // buffer at +20 %. Outside that, something else is going on - another
+    // chain writing, a track change in the buffer - and no seek is safe.
+    if (!(t >= 0.0)) return false;
+    if (t > reportedSeconds + bufferSeconds + 0.5) return false;
+    if (t < reportedSeconds - 0.25 * bufferSeconds - 0.5) return false;
+    seekSeconds = t;
+    speed = s > 0.0 ? s : 0.0;
+    return true;
 }
 
 template class ResamplerT<float>;

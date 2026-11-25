@@ -144,6 +144,23 @@ public:
         return m_callback.is_valid() && m_callback->is_edit_mode_enabled();
     }
 
+    bool panelTransport() override { return true; }
+
+    void panelRampTimes(float & stopSeconds, float & startSeconds) override {
+        stopSeconds = m_params.stopSeconds;
+        startSeconds = m_params.startSeconds;
+    }
+
+    //! Into the chain like any other move, and kept for later when Retune is
+    //! not in it.
+    void panelSetRampTimes(float stopSeconds, float startSeconds) override {
+        m_params.percent = m_panel.percent();
+        m_params.stopSeconds = stopSeconds;
+        m_params.startSeconds = startSeconds;
+        m_params.sanitize();
+        retune_preset::core_write(m_params, false);
+    }
+
     // -- told from outside ---------------------------------------------------
 
     void onChainChanged(const Params & p, bool engaged) {

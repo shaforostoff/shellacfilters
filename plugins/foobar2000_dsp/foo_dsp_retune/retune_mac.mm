@@ -16,6 +16,10 @@
  *  off the snap to 0; double-click it for 0 %. Right-click for Reset, a
  *  semitone either way, and adding Retune to the chain or taking it out.
  *
+ *  In the layout element there is a Stop button as well: the turntable's stop
+ *  and start (retune_transport.h), with the ramp times in the right-click
+ *  menu.
+ *
  *  The layout element answers to `retune` on a line of View -> Layout -> Edit
  *  Layout:
  *
@@ -34,6 +38,7 @@
 #import <Cocoa/Cocoa.h>
 
 #include "retune_preset.h"
+#include "retune_transport.h"
 
 #include <math.h>
 
@@ -55,7 +60,7 @@ NSString * formatCents(double v) {
 }
 
 double clampValue(double v) {
-    Params p;
+    Params p = Params::defaults();
     p.percent = (float)v;
     p.sanitize();
     return p.percent;
@@ -91,7 +96,15 @@ bool shiftHeld() {
 - (void)retuneEngage;
 - (BOOL)retuneCanRemove;
 - (void)retuneRemove;
+//! The Stop / Start button and its ramp times: the layout element only.
+- (BOOL)retuneHasTransport;
+- (float)retuneStopSeconds;
+- (float)retuneStartSeconds;
+- (void)retuneSetStopSeconds:(float)stopSeconds startSeconds:(float)startSeconds;
 @end
+
+@class FooDspRetuneView;
+static void retune_transport_changed(void * ctx);
 
 //! NSSlider with a double-click and a hook for the end of a drag, which is
 //! when the throttled push should go at once. -mouseDown: runs the whole
@@ -117,6 +130,7 @@ bool shiftHeld() {
 - (float)percent;
 - (void)takePercent:(float)percent;
 - (void)refreshEngaged;
+- (void)refreshTransport;
 - (void)flushPush;
 @end
 
@@ -128,6 +142,7 @@ bool shiftHeld() {
     NSTextField *        _pctUnit;
     NSTextField *        _centsUnit;
     NSButton *           _add;
+    NSButton *           _transport;
     float                _value;
     BOOL                 _engaged;
     BOOL                 _dirty;
@@ -170,11 +185,40 @@ bool shiftHeld() {
         _add = [NSButton buttonWithTitle:@"Add to DSP chain" target:self action:@selector(engage:)];
         [self addSubview:_add];
 
+        if ([host retuneHasTransport]) {
+            _transport = [NSButton buttonWithTitle:@"Start" target:self action:@selector(transportPressed:)];
+            [_transport sizeToFit];
+            _transport.title = @"Stop";
+            _transport.toolTip = @"Brings the record to a stop as a turntable would, then pauses. "
+                                 @"Press again, or play, to start it again; pressed during the stop, "
+                                 @"it spins back up.";
+            [self addSubview:_transport];
+            retune_transport::addListener(&retune_transport_changed, (__bridge void *)self);
+        }
+
         [self refreshFields:YES];
         [self applyEngaged];
         [self arrange];
+        [self refreshTransport];
     }
     return self;
+}
+
+- (void)dealloc {
+    if (_transport) retune_transport::removeListener(&retune_transport_changed, (__bridge void *)self);
+}
+
+- (void)transportPressed:(id)sender {
+    [self flushPush];
+    retune_transport::toggle();
+    [self refreshTransport];
+}
+
+- (void)refreshTransport {
+    if (!_transport) return;
+    NSString * title = retune_transport::stopping() ? @"Start" : @"Stop";
+    if (![_transport.title isEqualToString:title]) _transport.title = title;
+    _transport.enabled = _engaged && retune_transport::available();
 }
 
 - (NSTextField *)makeField:(NSString *)tip {
@@ -211,25 +255,31 @@ bool shiftHeld() {
     const CGFloat uP = _pctUnit.frame.size.width, uC = _centsUnit.frame.size.width;
     const CGFloat blockW = pctW + gap + uP + sep + centsW + gap + uC;
     const CGFloat btnW = _engaged ? 0 : _add.frame.size.width;
+    const CGFloat tw = _transport ? _transport.frame.size.width : 0;
     const CGFloat sliderH = 26;
 
-    const BOOL oneRow = (b.size.width - 2 * m >= blockW + (btnW ? btnW + sep : 0) + sep + 120)
+    const BOOL oneRow = (b.size.width - 2 * m >= blockW + (btnW ? btnW + sep : 0)
+                                                 + (tw ? tw + sep : 0) + sep + 120)
                      || (b.size.height < fieldH + sliderH + 3 * m);
 
-    CGFloat bx, by, sx, sw, sy, btx, bty;
+    CGFloat bx, by, sx, sw, sy, btx, bty, tx, ty;
     if (oneRow) {
         const CGFloat cy = floor(b.size.height / 2);
         bx = b.size.width - m - blockW;
         by = cy - fieldH / 2;
         btx = bx - sep - btnW;
         bty = cy - _add.frame.size.height / 2;
-        sx = m;
-        sw = (btnW ? btx : bx) - sep - m;
+        tx = m;
+        ty = cy - _transport.frame.size.height / 2;
+        sx = tw ? m + tw + sep : m;
+        sw = (btnW ? btx : bx) - sep - sx;
         sy = cy - sliderH / 2;
     } else {
         bx = m;
         by = m;
-        btx = b.size.width - m - btnW;
+        tx = b.size.width - m - tw;
+        ty = m;
+        btx = tx - (tw ? gap : 0) - btnW;
         bty = m;
         sx = m;
         sw = b.size.width - 2 * m;
@@ -247,6 +297,7 @@ bool shiftHeld() {
     _centsUnit.frame = NSMakeRect(cx + centsW + gap, ly, uC, _centsUnit.frame.size.height);
     _add.hidden = _engaged;
     if (!_engaged) _add.frameOrigin = NSMakePoint(btx, bty);
+    if (_transport) _transport.frameOrigin = NSMakePoint(tx, ty);
 }
 
 // -- value --------------------------------------------------------------------
@@ -302,6 +353,7 @@ bool shiftHeld() {
     _engaged = now;
     [self applyEngaged];
     [self arrange];
+    [self refreshTransport];
 }
 
 - (void)engage:(id)sender {
@@ -412,7 +464,43 @@ bool shiftHeld() {
         [menu addItem:[NSMenuItem separatorItem]];
         [menu addItemWithTitle:@"Remove from DSP chain" action:@selector(menuRemove:) keyEquivalent:@""].target = self;
     }
+    if (_transport) {
+        static const float stopTimes[]  = { 0.5f, 1.0f, 1.5f, 2.0f, 4.0f, 8.0f };
+        static const float startTimes[] = { 0.25f, 0.5f, 0.7f, 1.0f, 2.0f, 4.0f };
+        const float curStop = [_host retuneStopSeconds], curStart = [_host retuneStartSeconds];
+        NSMenu * stopMenu = [[NSMenu alloc] initWithTitle:@"Stop time"];
+        NSMenu * startMenu = [[NSMenu alloc] initWithTitle:@"Start time"];
+        for (float t : stopTimes) {
+            NSMenuItem * it = [stopMenu addItemWithTitle:[NSString stringWithFormat:@"%g s", t]
+                                                  action:@selector(menuStopTime:) keyEquivalent:@""];
+            it.target = self;
+            it.representedObject = @(t);
+            it.state = fabsf(curStop - t) < 1e-3f ? NSControlStateValueOn : NSControlStateValueOff;
+        }
+        for (float t : startTimes) {
+            NSMenuItem * it = [startMenu addItemWithTitle:[NSString stringWithFormat:@"%g s", t]
+                                                   action:@selector(menuStartTime:) keyEquivalent:@""];
+            it.target = self;
+            it.representedObject = @(t);
+            it.state = fabsf(curStart - t) < 1e-3f ? NSControlStateValueOn : NSControlStateValueOff;
+        }
+        [menu addItem:[NSMenuItem separatorItem]];
+        [menu addItemWithTitle:@"Stop time" action:NULL keyEquivalent:@""].submenu = stopMenu;
+        [menu addItemWithTitle:@"Start time" action:NULL keyEquivalent:@""].submenu = startMenu;
+    }
     return menu;
+}
+
+- (void)menuStopTime:(NSMenuItem *)item {
+    [self flushPush];
+    [_host retuneSetStopSeconds:[item.representedObject floatValue]
+                   startSeconds:[_host retuneStartSeconds]];
+}
+
+- (void)menuStartTime:(NSMenuItem *)item {
+    [self flushPush];
+    [_host retuneSetStopSeconds:[_host retuneStopSeconds]
+                   startSeconds:[item.representedObject floatValue]];
 }
 
 - (void)menuReset:(id)sender { [self setValue:0.0 push:YES]; [self flushPush]; [self refreshFields:YES]; }
@@ -433,6 +521,10 @@ bool shiftHeld() {
 }
 
 @end
+
+static void retune_transport_changed(void * ctx) {
+    [(__bridge FooDspRetuneView *)ctx refreshTransport];
+}
 
 // ---------------------------------------------------------------------------
 // The configuration view
@@ -478,7 +570,7 @@ bool shiftHeld() {
 }
 
 - (void)retuneChanged:(float)percent {
-    Params p;
+    Params p = _initial;   // the stop and start times ride along unchanged
     p.percent = percent;
     dsp_preset_impl preset;
     retune_preset::make(p, preset);
@@ -489,6 +581,10 @@ bool shiftHeld() {
 - (void)retuneEngage     {}
 - (BOOL)retuneCanRemove  { return NO; }
 - (void)retuneRemove     {}
+- (BOOL)retuneHasTransport { return NO; }
+- (float)retuneStopSeconds  { return _initial.stopSeconds; }
+- (float)retuneStartSeconds { return _initial.startSeconds; }
+- (void)retuneSetStopSeconds:(float)stopSeconds startSeconds:(float)startSeconds {}
 
 @end
 
@@ -572,6 +668,20 @@ NSHashTable<FooDspRetuneElementController *> * live_elements() {
 - (void)retuneRemove {
     retune_preset::core_remove();
     _engaged = false;
+}
+
+- (BOOL)retuneHasTransport { return YES; }
+- (float)retuneStopSeconds  { return _params.stopSeconds; }
+- (float)retuneStartSeconds { return _params.startSeconds; }
+
+//! Into the chain like any other move, and kept for later when Retune is not
+//! in it.
+- (void)retuneSetStopSeconds:(float)stopSeconds startSeconds:(float)startSeconds {
+    _params.percent = [_control percent];
+    _params.stopSeconds = stopSeconds;
+    _params.startSeconds = startSeconds;
+    _params.sanitize();
+    retune_preset::core_write(_params, false);
 }
 
 - (void)chainChanged:(const Params &)params engaged:(bool)engaged {

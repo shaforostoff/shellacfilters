@@ -63,15 +63,31 @@ double percentOfCents(double cents);
 //! anything that is not one plain number. Not clamped.
 bool parseValue(const char * utf8, bool centsField, double & percentOut);
 
+//! The stop and start ramps' ranges, in seconds. A Technics brakes from 33
+//! in under a second and starts in 0.7; the long ends are for effect.
+const double kMinStopSeconds  = 0.25, kMaxStopSeconds  = 8.0;
+const double kMinStartSeconds = 0.1,  kMaxStartSeconds = 4.0;
+
 struct Params {
-    float percent;   //!< speed change, kMinPercent..kMaxPercent; 0 is off
+    float percent;        //!< speed change, kMinPercent..kMaxPercent; 0 is off
+    float stopSeconds;    //!< full speed to standstill, for the stop button
+    float startSeconds;   //!< standstill to full speed
 
-    static Params defaults() { Params p; p.percent = 0.0f; return p; }
+    static Params defaults() {
+        Params p;
+        p.percent = 0.0f;
+        p.stopSeconds = 1.0f;
+        p.startSeconds = 0.7f;
+        return p;
+    }
 
-    //! Clamps into range; anything not a number reads as 0.
+    //! Clamps into range; anything not a number reads as its default.
     void sanitize();
 
-    bool operator==(const Params & o) const { return percent == o.percent; }
+    bool operator==(const Params & o) const {
+        return percent == o.percent && stopSeconds == o.stopSeconds
+            && startSeconds == o.startSeconds;
+    }
     bool operator!=(const Params & o) const { return !(*this == o); }
 };
 
@@ -95,8 +111,38 @@ public:
     //! The ratio to glide to.
     void setRatio(double ratio);
 
-    //! A seek: forgets the history and the glide, keeps the ratio.
-    void reset();
+    //! A seek: forgets the history, the glide and any ramp, and goes back to
+    //! `ratio` straight away.
+    void reset(double ratio);
+    //! The same at the ratio it was last running at, which after a stop is
+    //! the full speed the stop came down from.
+    void reset() { reset(m_target > 0.0 ? m_target : (m_gainRef > 0.0 ? m_gainRef : 1.0)); }
+
+    //! The turntable's stop and start: the ratio moves in a straight line to
+    //! `ratio` - which may be 0 here, unlike setRatio - over `seconds` of
+    //! output, and the level follows the speed as a cartridge's does, relative
+    //! to `fullSpeed`: half speed, half level. At 0 the resampler is stopped:
+    //! it makes nothing and holds whatever input it is handed, up to 20 s of
+    //! it, until a ramp up plays it out. A ramp started during another one
+    //! carries on from wherever that one had got to.
+    void rampTo(double ratio, double seconds, double fullSpeed);
+
+    //! A seek that lands part way through a stop being cancelled: forgets the
+    //! history like reset(), then spins up from `speed` - 0 for a standstill -
+    //! to `ratio` over `seconds`, the level following as in rampTo.
+    void startFrom(double speed, double ratio, double seconds);
+
+    bool stopped() const { return m_step == 0.0 && m_rampLeft == 0; }
+    bool ramping() const { return m_rampLeft != 0; }
+    double speed() const { return m_step; }
+
+    //! Where in the input the next output is centred, in input frames since
+    //! the last configure or reset; fractional.
+    double position() const {
+        return (double)(m_dropped + m_ipos) - (double)m_hwMax + m_frac;
+    }
+    //! Input frames handed in since the last configure or reset.
+    double fed() const { return (double)(m_dropped + m_frames) - (double)m_hwMax; }
 
     //! `frames` interleaved frames in; whatever output they complete is
     //! appended to `out`, interleaved. Returns the frames appended.
@@ -125,10 +171,14 @@ private:
     double             m_target;    //!< ratio asked for
     double             m_step;      //!< ratio in use; glides to m_target
     double             m_glide;     //!< per-sample glide coefficient
+    size_t             m_rampLeft;  //!< output samples left in a ramp; 0 for none
+    double             m_rampInc;   //!< ratio change per output sample in a ramp
+    double             m_gainRef;   //!< full speed for the level; 0 for no level change
     size_t             m_ipos;      //!< centre of the next output: whole frames into m_buf
     double             m_frac;      //!< and the fraction past it, 0..1. Kept apart so a
                                     //!< position is exact however the input was chunked
     size_t             m_frames;    //!< frames held in m_buf
+    size_t             m_dropped;   //!< frames let go off the front since the last reset
     int                m_hwMax;
     std::vector<Sample> m_buf;      //!< interleaved input history and look-ahead
     std::vector<Sample> m_w;        //!< this output's weights
@@ -136,6 +186,66 @@ private:
 
 typedef ResamplerT<float>  Resampler;
 typedef ResamplerT<double> ResamplerD;
+
+// ---------------------------------------------------------------------------
+// Where the speakers are
+//
+// The DSP runs a whole output buffer ahead of what is heard. To cancel a stop
+// by flushing that buffer, the seek has to land on the music being heard at
+// the press, at the speed the platter is heard turning - neither of which is
+// where the DSP itself has got to. The log keeps, for the output the DSP has
+// made lately, which input it came from and how fast it was going; looking up
+// the output a buffer-length back answers both.
+
+struct LogPoint {
+    double out;     //!< output frames made since the log was cleared
+    double src;     //!< the input position (ResamplerT::position) there
+    double speed;   //!< and the speed
+};
+
+class PositionLog {
+public:
+    //! Enough for 10 s of buffer in chunks of 128 frames at 48 kHz.
+    enum { kCapacity = 4096 };
+
+    PositionLog() : m_ring(kCapacity), m_head(0), m_count(0) {}
+
+    void clear() { m_head = 0; m_count = 0; }
+
+    //! A point after the last; `out` must not go backwards. One at the same
+    //! `out` as the last replaces it.
+    void add(double out, double src, double speed);
+
+    //! The input position and speed at output `out`, interpolated between the
+    //! points either side; false when `out` is outside what is kept.
+    bool at(double out, double & src, double & speed) const;
+
+    bool last(LogPoint & p) const;
+    size_t size() const { return m_count; }
+
+private:
+    const LogPoint & get(size_t i) const {   // 0 = oldest
+        return m_ring[(m_head + kCapacity - m_count + i) % kCapacity];
+    }
+    std::vector<LogPoint> m_ring;
+    size_t m_head;   //!< where the next point goes
+    size_t m_count;
+};
+
+//! The seek that cancels a stop with the buffer flushed. foobar2000 reports
+//! the position as the decoder's, less the DSP's latency, less the output
+//! buffer, all counted as though output and input time were the same, which
+//! a varispeed breaks; so the heard input position is
+//!
+//!     reported + latency + buffer - (fed - src(out - buffer)) / rate
+//!
+//! with the DSP's own counts `fed` and `out` (the log's last point) taken at
+//! the same moment as `latencySeconds`. `bufferSeconds` is the configured
+//! length, which the buffer is at whenever playback is keeping it full. False
+//! if the log does not reach that far back, or the answer is not plausible.
+bool cancelPoint(const PositionLog & log, double rate, double fed, double latencySeconds,
+                 double reportedSeconds, double bufferSeconds,
+                 double & seekSeconds, double & speed);
 
 } // namespace retune
 

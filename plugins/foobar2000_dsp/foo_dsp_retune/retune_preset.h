@@ -14,7 +14,9 @@ namespace retune_preset {
 //! Identity of this DSP in the stored chain configuration. Never change it.
 GUID guid();
 
-enum { version = 1 };
+//! 2 added the stop and start times; a version 1 preset reads with the
+//! default times.
+enum { version = 2 };
 
 void make(const retune::Params & params, dsp_preset & out);
 

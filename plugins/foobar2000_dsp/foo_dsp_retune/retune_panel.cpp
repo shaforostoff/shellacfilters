@@ -9,6 +9,7 @@
 
 #include "retune_panel.h"
 #include "retune_core.h"
+#include "retune_transport.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -29,6 +30,7 @@ const wchar_t * const kClassName = L"foo_dsp_retune_panel";
 const UINT_PTR kTimerPush = 1;
 const DWORD kPushIntervalMs = 25;
 const int kIdButton = 100;
+const int kIdTransport = 101;
 
 bool g_classRegistered = false;
 
@@ -70,7 +72,7 @@ void formatCents(double v, wchar_t * out, size_t n) {
 }
 
 double clampValue(double v) {
-    retune::Params p;
+    retune::Params p = retune::Params::defaults();
     p.percent = (float)v;
     p.sanitize();
     return p.percent;
@@ -80,6 +82,8 @@ bool shiftDown() { return (GetKeyState(VK_SHIFT) & 0x8000) != 0; }
 bool ctrlDown()  { return (GetKeyState(VK_CONTROL) & 0x8000) != 0; }
 
 const wchar_t * const kButtonText = L"Add to DSP chain";
+const wchar_t * const kStopText = L"Stop";
+const wchar_t * const kStartText = L"Start";
 
 } // anonymous namespace
 
@@ -102,6 +106,8 @@ bool parseValue(const wchar_t * text, bool centsField, double & percentOut) {
 Panel::Panel(Host & host) : m_host(host) {}
 
 Panel::~Panel() {
+    if (m_listening) retune_transport::removeListener(&Panel::transportChanged, this);
+    m_listening = false;
     if (m_wnd) DestroyWindow(m_wnd);
     if (m_brBack) DeleteObject(m_brBack);
 }
@@ -121,7 +127,7 @@ HWND Panel::create(HWND parent, const RECT & rc, int id, float percent) {
         if (!g_classRegistered) return NULL;
     }
 
-    retune::Params p; p.percent = percent; p.sanitize();
+    retune::Params p = retune::Params::defaults(); p.percent = percent; p.sanitize();
     m_value = p.percent;
     m_engaged = m_host.panelEngaged();
 
@@ -149,6 +155,13 @@ HWND Panel::create(HWND parent, const RECT & rc, int id, float percent) {
     m_button    = CreateWindowExW(0, L"BUTTON", kButtonText,
                                   WS_CHILD | WS_TABSTOP | BS_PUSHBUTTON, 0, 0, 0, 0,
                                   m_wnd, (HMENU)(INT_PTR)kIdButton, thisModule(), NULL);
+    if (m_host.panelTransport()) {
+        m_transport = CreateWindowExW(0, L"BUTTON", kStopText,
+                                      WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, 0, 0, 0, 0,
+                                      m_wnd, (HMENU)(INT_PTR)kIdTransport, thisModule(), NULL);
+        retune_transport::addListener(&Panel::transportChanged, this);
+        m_listening = true;
+    }
     if (m_editPct)   SetWindowSubclass(m_editPct,   &Panel::editProc, 1, (DWORD_PTR)this);
     if (m_editCents) SetWindowSubclass(m_editCents, &Panel::editProc, 2, (DWORD_PTR)this);
     if (m_editPct)   SendMessageW(m_editPct,   EM_SETLIMITTEXT, 24, 0);
@@ -158,6 +171,7 @@ HWND Panel::create(HWND parent, const RECT & rc, int id, float percent) {
     refreshEditMode();
     layout();
     updateFields(true);
+    refreshTransport();
     return m_wnd;
 }
 
@@ -185,7 +199,22 @@ void Panel::refreshEngaged() {
     if (now == m_engaged) return;
     m_engaged = now;
     layout();
+    refreshTransport();
     if (m_wnd) InvalidateRect(m_wnd, NULL, TRUE);
+}
+
+void Panel::transportChanged(void * ctx) {
+    ((Panel *)ctx)->refreshTransport();
+}
+
+void Panel::refreshTransport() {
+    if (m_transport == NULL) return;
+    const bool stopping = retune_transport::stopping();
+    const wchar_t * text = stopping ? kStartText : kStopText;
+    wchar_t cur[16];
+    GetWindowTextW(m_transport, cur, 16);
+    if (wcscmp(cur, text) != 0) SetWindowTextW(m_transport, text);
+    EnableWindow(m_transport, editable() && m_engaged && retune_transport::available());
 }
 
 void Panel::refreshEditMode() {
@@ -193,6 +222,7 @@ void Panel::refreshEditMode() {
     if (m_editPct)   EnableWindow(m_editPct, on);
     if (m_editCents) EnableWindow(m_editCents, on);
     if (m_button)    EnableWindow(m_button, on);
+    refreshTransport();
     if (m_wnd) InvalidateRect(m_wnd, NULL, TRUE);
 }
 
@@ -295,6 +325,7 @@ void Panel::theme() {
     if (m_editPct)   SendMessageW(m_editPct,   WM_SETFONT, (WPARAM)m_font, TRUE);
     if (m_editCents) SendMessageW(m_editCents, WM_SETFONT, (WPARAM)m_font, TRUE);
     if (m_button)    SendMessageW(m_button,    WM_SETFONT, (WPARAM)m_font, TRUE);
+    if (m_transport) SendMessageW(m_transport, WM_SETFONT, (WPARAM)m_font, TRUE);
 }
 
 void Panel::layout() {
@@ -303,7 +334,7 @@ void Panel::layout() {
     GetClientRect(m_wnd, &client);
     const int W = client.right, H = client.bottom;
 
-    SIZE szPct, szCents, szUP, szUC, szBtn;
+    SIZE szPct, szCents, szUP, szUC, szBtn, szStop, szStart;
     int th = 14;
     {
         const HDC dc = GetDC(m_wnd);
@@ -313,6 +344,8 @@ void Panel::layout() {
         szUP    = textSize(dc, L"%");
         szUC    = textSize(dc, L"cents");
         szBtn   = textSize(dc, kButtonText);
+        szStop  = textSize(dc, kStopText);
+        szStart = textSize(dc, kStartText);
         TEXTMETRICW tm;
         if (GetTextMetricsW(dc, &tm)) th = tm.tmHeight;
         SelectObject(dc, old);
@@ -325,25 +358,33 @@ void Panel::layout() {
     const int blockW = boxPctW + gap + szUP.cx + sep + boxCentsW + gap + szUC.cx;
     const int btnW = m_engaged ? 0 : szBtn.cx + scale(20);
     const int btnH = boxH;
+    const int tw = m_transport ? (szStop.cx > szStart.cx ? szStop.cx : szStart.cx) + scale(24) : 0;
     m_thumbR = scale(7);
 
-    const int rowNeed = blockW + (btnW ? btnW + sep : 0) + sep + scale(120);
+    const int rowNeed = blockW + (btnW ? btnW + sep : 0) + (tw ? tw + sep : 0) + sep + scale(120);
     const bool oneRow = (W - 2 * m >= rowNeed) || (H < boxH + 2 * m_thumbR + 3 * m);
 
-    int blockX, blockY, btnX = 0, btnY = 0, trackL, trackR, trackCy;
+    int blockX, blockY, btnX = 0, btnY = 0, trackL, trackR, trackCy, tX, tY;
     if (oneRow) {
+        // [Stop]  slider  [Add to DSP chain]  [field] %  [field] cents
         const int cy = H / 2;
         blockX = W - m - blockW;
         blockY = cy - boxH / 2;
         btnX = blockX - sep - btnW;
         btnY = cy - btnH / 2;
-        trackL = m;
+        tX = m;
+        tY = btnY;
+        trackL = tw ? m + tw + sep : m;
         trackR = (btnW ? btnX : blockX) - sep;
         trackCy = cy;
     } else {
         blockX = m;
         blockY = m;
-        btnX = W - m - btnW;
+        // [field] %  [field] cents      [Add to DSP chain] [Stop]
+        //                    slider
+        tX = W - m - tw;
+        tY = m;
+        btnX = tX - (tw ? gap : 0) - btnW;
         btnY = m;
         trackL = m;
         trackR = W - m;
@@ -372,6 +413,7 @@ void Panel::layout() {
     if (m_editCents)
         MoveWindow(m_editCents, m_centsBox.left + inX, m_centsBox.top + inY,
                    boxCentsW - 2 * inX, th, TRUE);
+    if (m_transport) MoveWindow(m_transport, tX, tY, tw, btnH, TRUE);
     if (m_button) {
         if (btnW) {
             MoveWindow(m_button, btnX, btnY, btnW, btnH, TRUE);
@@ -470,12 +512,36 @@ void Panel::paint(HDC target, const RECT & client) {
 // ---------------------------------------------------------------------------
 
 void Panel::contextMenu(POINT screen) {
-    enum { kReset = 1, kAdd, kRemove, kSemiUp, kSemiDown };
+    enum { kReset = 1, kAdd, kRemove, kSemiUp, kSemiDown, kStopFirst = 100, kStartFirst = 200 };
+    static const float stopTimes[]  = { 0.5f, 1.0f, 1.5f, 2.0f, 4.0f, 8.0f };
+    static const float startTimes[] = { 0.25f, 0.5f, 0.7f, 1.0f, 2.0f, 4.0f };
+    const int nStop = (int)(sizeof(stopTimes) / sizeof(stopTimes[0]));
+    const int nStart = (int)(sizeof(startTimes) / sizeof(startTimes[0]));
+    float curStop = 1.0f, curStart = 0.7f;
+    m_host.panelRampTimes(curStop, curStart);
     const HMENU menu = CreatePopupMenu();
     if (menu == NULL) return;
     AppendMenuW(menu, MF_STRING, kReset, L"Reset to 0 %\tHome");
     AppendMenuW(menu, MF_STRING, kSemiUp,   L"Up a semitone (+100 cents)");
     AppendMenuW(menu, MF_STRING, kSemiDown, L"Down a semitone (-100 cents)");
+    if (m_transport) {
+        const HMENU stopMenu = CreatePopupMenu();
+        const HMENU startMenu = CreatePopupMenu();
+        wchar_t label[32];
+        for (int i = 0; i < nStop && stopMenu; ++i) {
+            _snwprintf_s(label, 32, _TRUNCATE, L"%g s", stopTimes[i]);
+            AppendMenuW(stopMenu, MF_STRING | (fabs(curStop - stopTimes[i]) < 1e-3 ? MF_CHECKED : 0),
+                        kStopFirst + i, label);
+        }
+        for (int i = 0; i < nStart && startMenu; ++i) {
+            _snwprintf_s(label, 32, _TRUNCATE, L"%g s", startTimes[i]);
+            AppendMenuW(startMenu, MF_STRING | (fabs(curStart - startTimes[i]) < 1e-3 ? MF_CHECKED : 0),
+                        kStartFirst + i, label);
+        }
+        AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
+        if (stopMenu)  AppendMenuW(menu, MF_POPUP, (UINT_PTR)stopMenu,  L"Stop time");
+        if (startMenu) AppendMenuW(menu, MF_POPUP, (UINT_PTR)startMenu, L"Start time");
+    }
     if (!m_engaged) {
         AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
         AppendMenuW(menu, MF_STRING, kAdd, kButtonText);
@@ -498,7 +564,15 @@ void Panel::contextMenu(POINT screen) {
     }
     case kAdd:    flushPush(); m_host.panelEngage(); refreshEngaged(); break;
     case kRemove: flushPush(); m_host.panelRemove(); refreshEngaged(); break;
-    default: break;
+    default:
+        if (cmd >= kStopFirst && cmd < kStopFirst + nStop) {
+            flushPush();
+            m_host.panelSetRampTimes(stopTimes[cmd - kStopFirst], curStart);
+        } else if (cmd >= kStartFirst && cmd < kStartFirst + nStart) {
+            flushPush();
+            m_host.panelSetRampTimes(curStop, startTimes[cmd - kStartFirst]);
+        }
+        break;
     }
     updateFields(true);
 }
@@ -560,6 +634,13 @@ LRESULT Panel::handle(UINT msg, WPARAM wp, LPARAM lp) {
         return (LRESULT)m_brBack;
 
     case WM_COMMAND:
+        if (LOWORD(wp) == kIdTransport && HIWORD(wp) == BN_CLICKED) {
+            flushPush();
+            retune_transport::toggle();
+            refreshTransport();
+            SetFocus(m_wnd);
+            return 0;
+        }
         if (LOWORD(wp) == kIdButton && HIWORD(wp) == BN_CLICKED) {
             flushPush();
             m_host.panelEngage();
@@ -682,6 +763,8 @@ LRESULT Panel::handle(UINT msg, WPARAM wp, LPARAM lp) {
         break;
 
     case WM_DESTROY:
+        if (m_listening) retune_transport::removeListener(&Panel::transportChanged, this);
+        m_listening = false;
         if (m_timer) KillTimer(m_wnd, kTimerPush);
         m_timer = false;
         flushPush();
