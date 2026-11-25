@@ -204,11 +204,12 @@ const UINT kPushIntervalMs = 25;
 enum { kTimerPush = 1 };
 
 // Footer buttons, left to right. The engage button only appears when the
-// equaliser is not in the DSP chain, and then it comes first.
-enum { kBtnEngage = 0, kBtnBypass, kBtnFlatten, kBtnReset, kBtnCount };
+// equaliser is not in the DSP chain, and then it comes first; Calibrate only
+// when the host can measure the room (Host::editorCanCalibrate).
+enum { kBtnEngage = 0, kBtnBypass, kBtnFlatten, kBtnReset, kBtnCalibrate, kBtnCount };
 
 const wchar_t * const kBtnText[kBtnCount] = {
-    L"Add to DSP chain", L"Bypass", L"Flatten", L"Reset"
+    L"Add to DSP chain", L"Bypass", L"Flatten", L"Reset", L"Calibrate"
 };
 
 // ---------------------------------------------------------------------------
@@ -611,6 +612,7 @@ void Editor::layout()
 
         for (int b = 0; b < kBtnCount; b++) {
             if (b == kBtnEngage && m_engaged) continue;
+            if (b == kBtnCalibrate && !m_host.editorCanCalibrate()) continue;
 
             SIZE sz = { 0, 0 };
             GetTextExtentPoint32W(dc, kBtnText[b], (int)wcslen(kBtnText[b]), &sz);
@@ -1395,6 +1397,15 @@ void Editor::onMouseDown(POINT pt, bool doubleClick)
             m_host.editorEngage();
             refreshEngaged();
             return;
+        case kBtnCalibrate:
+            // A modal window; what it applies comes back through setParams().
+            // The hover highlight is dropped first, since the pointer will
+            // have left the button by the time the window closes.
+            flushPush();
+            m_footHot = -1;
+            InvalidateRect(m_wnd, NULL, FALSE);
+            m_host.editorCalibrate();
+            return;
         case kBtnBypass:
             m_params.bypass = !m_params.bypass;
             break;
@@ -1644,7 +1655,7 @@ void Editor::onContextMenu(POINT screenPt)
 
     enum { kIdOff = 100, kId12, kId24, kIdShelf, kIdBell,
            kIdQNarrow, kIdQWide,
-           kIdResetBand = 200, kIdFlatten, kIdResetAll, kIdBypass,
+           kIdResetBand = 200, kIdFlatten, kIdResetAll, kIdBypass, kIdCalibrate,
            kIdQFirst = 300 };
 
     const HMENU menu = CreatePopupMenu();
@@ -1707,6 +1718,10 @@ void Editor::onContextMenu(POINT screenPt)
     AppendMenuW(menu, MF_STRING | (m_params.bypass ? MF_CHECKED : 0), kIdBypass, L"Bypass");
     AppendMenuW(menu, MF_STRING, kIdFlatten,  L"Flatten all gains");
     AppendMenuW(menu, MF_STRING, kIdResetAll, L"Reset everything");
+    if (m_host.editorCanCalibrate()) {
+        AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
+        AppendMenuW(menu, MF_STRING, kIdCalibrate, L"Calibrate to the room…");
+    }
 
     const int cmd = (int)TrackPopupMenu(menu,
                                         TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN
@@ -1738,6 +1753,10 @@ void Editor::onContextMenu(POINT screenPt)
         m_params.outputGain = 0.0f;
         break;
     case kIdResetAll:  m_params = Params::defaults(); break;
+    case kIdCalibrate:
+        flushPush();
+        m_host.editorCalibrate();
+        return;
     default: return;
     }
 
