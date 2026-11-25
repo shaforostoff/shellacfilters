@@ -22,6 +22,7 @@ void make(const Params & params, dsp_preset & out) {
     dsp_preset_builder builder;
     builder << (t_uint32)version;
     builder << p.percent;
+    builder << p.stopSeconds << p.startSeconds;
     builder.finish(guid(), out);
 }
 
@@ -32,9 +33,12 @@ Params parse(const dsp_preset & in) {
             dsp_preset_parser parser(in);
             t_uint32 ver = 0;
             parser >> ver;
-            if (ver == 1u) {
+            if (ver == 1u || ver == 2u) {
+                // Into a scratch copy, so a stream that runs out half way
+                // leaves the defaults rather than half a setting.
                 Params tmp = Params::defaults();
                 parser >> tmp.percent;
+                if (ver == 2u) parser >> tmp.stopSeconds >> tmp.startSeconds;
                 p = tmp;
             }
         } catch (...) {

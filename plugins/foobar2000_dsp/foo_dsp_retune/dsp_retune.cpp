@@ -14,12 +14,32 @@
  *  A new setting arrives through apply_preset and glides in, so dragging the
  *  control in the main window bends the pitch the way a hand on the platter
  *  would rather than switching it.
+ *
+ *  The stop button (retune_transport.h) is a small state machine on top:
+ *
+ *      Running --stop--> RampingDown --standstill--> Stopped
+ *         ^                 |   ^                       |
+ *         |               start stop                  start
+ *         |                 v   |                       |
+ *         +--up to speed-- RampingUp <------------------+
+ *
+ *  A ramp started part way through the other takes the share of its own time
+ *  that the remaining distance calls for, so the platter decelerates and
+ *  accelerates at one rate whichever way it is turned round. Stopped, the
+ *  input is held, not dropped, and silence goes out at the rate it comes in;
+ *  the start plays the held input out, so the music carries on from where it
+ *  stopped. A seek, a format change or the end of playback puts it straight
+ *  back to Running - bar the seek of a flushed cancel, which lands on what was
+ *  being heard and goes to RampingUp from the speed heard there. For that,
+ *  every chunk tells the transport's log how much output there has been, from
+ *  where in the input and at what speed.
  * ======================================== */
 
 #include "stdafx.h"
 
 #include "retune_core.h"
 #include "retune_preset.h"
+#include "retune_transport.h"
 
 #include <mutex>
 #include <vector>
@@ -32,11 +52,17 @@ typedef retune::ResamplerT<audio_sample> Resampler;
 
 namespace {
 
+enum State { kRunning, kRampingDown, kStopped, kRampingUp };
+
 class dsp_retune : public dsp_impl_base_t<dsp_v3> {
 public:
     dsp_retune(const dsp_preset & in) {
         m_pending = retune_preset::parse(in);
+        // Presses from before this instance existed are not its business.
+        m_seen = retune_transport::seqOf(retune_transport::command());
     }
+
+    ~dsp_retune() { retune_transport::logGone(this); }
 
     static GUID g_get_guid() { return retune_preset::guid(); }
 
@@ -86,7 +112,7 @@ public:
             std::lock_guard<std::mutex> lock(m_lock);
             params = m_pending;
         }
-        const double ratio = retune::ratioOfPercent(params.percent);
+        m_setting = retune::ratioOfPercent(params.percent);
 
         if (channels != m_channels || rate != m_rate
             || chunk->get_channel_config() != m_channelConfig)
@@ -95,7 +121,7 @@ public:
             // format, ahead of this chunk, then the resampler starts afresh.
             drainInto();
             try {
-                m_rs.configure(channels, (double)rate, ratio);
+                m_rs.configure(channels, (double)rate, m_setting);
             } catch (const std::bad_alloc &) {
                 m_channels = 0; m_rate = 0;
                 return true;
@@ -103,24 +129,72 @@ public:
             m_channels = channels;
             m_rate = rate;
             m_channelConfig = chunk->get_channel_config();
-        } else {
-            m_rs.setRatio(ratio);
+            backToRunning();
+            startLog();
         }
 
+        followTransport(params);
+        if (m_state == kRunning) m_rs.setRatio(m_setting);
+
         m_out.clear();
-        const size_t made = m_rs.process(data, frames, m_out);
+        size_t made = m_rs.process(data, frames, m_out);
+
+        if (m_state == kRampingDown && m_rs.stopped()) {
+            m_state = kStopped;
+            retune_transport::reportStopped(m_seen);
+        } else if (m_state == kRampingUp && !m_rs.ramping()) {
+            m_state = kRunning;
+            m_rs.setRatio(m_setting);
+        }
+
+        // Standing still: the input is held, and silence goes out in its
+        // place so the output keeps time and the decoder is not run dry.
+        if (m_state == kStopped && made == 0) {
+            m_out.assign(frames * channels, audio_sample(0));
+            made = frames;
+        }
+
+        m_made += (double)made;
+        logChunk();
+
         if (made == 0) return false;
         chunk->set_data(m_out.data(), made, channels, rate, m_channelConfig);
         return true;
     }
 
-    void on_endofplayback(abort_callback &) override { drainInto(); }
+    void on_endofplayback(abort_callback &) override {
+        drainInto();
+        backToRunning();
+        startLog();
+    }
 
     void on_endoftrack(abort_callback &) override {}
 
-    //! A seek: what is held belongs to audio that is no longer next.
+    //! A seek: what is held belongs to audio that is no longer next, and a stop
+    //! in progress is over - unless the seek is the transport's own, landing
+    //! on what was being heard part way through a stop, when the platter spins
+    //! up from the speed it was heard turning.
     void flush() override {
-        if (m_channels) m_rs.reset();
+        double heard = 0.0;
+        const bool resume = retune_transport::takeResume(heard);
+        backToRunning();
+        if (m_channels == 0) return;
+        Params params;
+        {
+            std::lock_guard<std::mutex> lock(m_lock);
+            params = m_pending;
+        }
+        m_setting = retune::ratioOfPercent(params.percent);
+        if (resume) {
+            m_full = m_setting;
+            double share = 1.0 - heard / m_full;
+            if (share < 0.0) share = 0.0;
+            m_rs.startFrom(heard, m_full, params.startSeconds * share);
+            if (m_rs.ramping()) m_state = kRampingUp;
+        } else {
+            m_rs.reset(m_setting);
+        }
+        startLog();
     }
 
     double get_latency() override {
@@ -130,6 +204,54 @@ public:
     bool need_track_change_mark() override { return false; }
 
 private:
+    //! Picks up a press of the stop button, if there has been one since the
+    //! last look.
+    void followTransport(const Params & params) {
+        const uint32_t cmd = retune_transport::command();
+        const uint32_t seq = retune_transport::seqOf(cmd);
+        if (seq == m_seen) return;
+        m_seen = seq;
+
+        const double speed = m_rs.speed();
+        if (retune_transport::stopOf(cmd)) {
+            if (m_state == kRunning || m_state == kRampingUp) {
+                if (m_state == kRunning) m_full = speed > 0.0 ? speed : m_setting;
+                double share = speed / m_full;
+                if (share > 1.0) share = 1.0;
+                m_rs.rampTo(0.0, params.stopSeconds * share, m_full);
+                m_state = kRampingDown;
+                if (m_rs.stopped()) {
+                    m_state = kStopped;
+                    retune_transport::reportStopped(m_seen);
+                }
+            }
+        } else if (m_state == kRampingDown || m_state == kStopped) {
+            // Up to the setting as it is now, which may have moved meanwhile.
+            m_full = m_setting;
+            double share = 1.0 - speed / m_full;
+            if (share < 0.0) share = 0.0;
+            m_rs.rampTo(m_full, params.startSeconds * share, m_full);
+            m_state = m_rs.ramping() ? kRampingUp : kRunning;
+        }
+    }
+
+    //! The output count starts again with the resampler's input count.
+    void startLog() {
+        m_made = 0.0;
+        retune_transport::logReset(this, (double)m_rate);
+        logChunk();
+    }
+
+    void logChunk() {
+        retune_transport::logChunk(this, m_made, m_rs.position(), m_rs.speed(), m_rs.fed(),
+                                   get_latency());
+    }
+
+    void backToRunning() {
+        m_state = kRunning;
+        m_seen = retune_transport::seqOf(retune_transport::command());
+    }
+
     //! Plays out what is held, as its own chunk ahead of whatever is current.
     void drainInto() {
         if (m_channels == 0) return;
@@ -143,11 +265,17 @@ private:
     std::mutex m_lock;
     Params m_pending;   //!< written by apply_preset, read by on_chunk
 
-    Resampler          m_rs;
+    Resampler                 m_rs;
     std::vector<audio_sample> m_out;
     unsigned m_channels = 0;
     unsigned m_rate = 0;
     unsigned m_channelConfig = 0;
+
+    State    m_state = kRunning;
+    uint32_t m_seen = 0;        //!< last transport command acted on
+    double   m_setting = 1.0;   //!< the control's ratio
+    double   m_full = 1.0;      //!< full speed for the ramp in progress
+    double   m_made = 0.0;      //!< output frames since the resampler was last reset
 };
 
 static dsp_factory_t<dsp_retune> g_dsp_retune_factory;

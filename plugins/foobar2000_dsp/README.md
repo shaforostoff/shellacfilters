@@ -3540,7 +3540,40 @@ flat, and +2.56 % puts it back.
 | Slider | Drag the thumb, or press on the track to jump there. Snaps to 0 near the middle; shift holds the snap off and drags at a tenth of the speed. Double-click or ctrl+click for 0 %. |
 | Wheel, arrow keys | 0.1 %; with shift 0.01 %; with ctrl one cent. Page up and down 1 %, Home 0 %. |
 | Per cent and cents fields | Type a value and press Enter or leave the field; Escape puts back what was there, up and down step it. A bare number means the field it is in; `c`, `ct`, `cents` or `¢` after it means cents and `%` per cent, whichever field it is typed in. A comma is a decimal point. |
-| Right-click | Reset, a semitone up or down, and adding Retune to the DSP chain or taking it out. |
+| Right-click | Reset, a semitone up or down, and adding Retune to the DSP chain or taking it out. In the main window, the stop and start times too. |
+| Stop / Start (main window) | The turntable's stop button: see below. |
+
+**The stop button.** In the main-window panel, Stop brings the record to a
+standstill over the stop time (default 1 s), speed falling in a straight line as
+under a brake, and the level falling with it as a cartridge's output does - half
+speed, half level. Once that has been heard, playback pauses. Start, or
+foobar2000's own play, spins it back up over the start time (default 0.7 s) from
+exactly where it stopped: the input that arrived during the standstill was held,
+not dropped, so nothing is skipped. Pressed during the stop, the button turns it
+round and the platter spins back up from the speed it had reached. A seek, a new
+track started by hand, or Stop in foobar2000 puts everything straight back to
+normal running.
+
+A stop never flushes foobar2000's output buffer, so it is heard a buffer-length
+after the press - which is also when the slider's moves are heard. The pause is
+issued a buffer-length plus 150 ms after the DSP comes to a standstill; what lies
+between is silence, so a late pause costs nothing.
+
+Undoing a stop does flush, when the buffer is longer than 300 ms: waited out, a
+cancel would arrive after the record had already stopped, and a start would play
+a buffer of silence first. So the cancel or start seeks to the music being heard
+at the press - worked out from a log of which input each stretch of output came
+from, since foobar2000's own position assumes output and input time are the same
+- and the platter spins up from the speed it was heard turning. Mid-stop that
+costs a short dip, the seek fade set in Preferences / Output / Fading; from a
+standstill it costs nothing, as there is only silence to fade. A stream that
+cannot seek, or a buffer of 300 ms or less, gets the plain cancel, heard a
+buffer-length late. Around 200 ms of buffer (Preferences / Output / Buffer
+length, which WASAPI handles comfortably) makes everything feel immediate with
+no seek at all.
+
+The command is process-wide, so a conversion running the same DSP chain at the
+moment of a press would follow it too.
 
 **The resampler** (`foo_dsp_retune/retune_core.{h,cpp}`) evaluates each output
 sample at a fractional input position with a Kaiser-windowed sinc, 24 zero
@@ -3578,7 +3611,9 @@ parser; that 0 % is the input bit for bit, in float and in double; that N frames
 make N / ratio; that any chunking gives the same samples; that tones come out at
 ratio times their frequency with the residual 90-100 dB down; that +20 % does not
 alias; that two moves in a row leave no step in the waveform and land exactly on
-the target; and that stereo, three and six channels match mono channel for
+the target; that a stop is exactly its length, ends silent, holds its input and
+starts again with every input frame played and no click, and that a stop
+cancelled part way turns round without ever stopping; and that stereo, three and six channels match mono channel for
 channel. `smoke_retune` drives the real DLL and its dialog.
 
 ## Performance

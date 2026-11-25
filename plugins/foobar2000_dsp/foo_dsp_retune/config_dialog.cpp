@@ -21,11 +21,14 @@ namespace {
 
 class dialog_host : public retune_panel::Host {
 public:
-    dialog_host(dsp_preset_edit_callback & callback, HWND dlg)
-        : m_callback(callback), m_dlg(dlg) {}
+    dialog_host(dsp_preset_edit_callback & callback, HWND dlg, const Params & initial)
+        : m_callback(callback), m_dlg(dlg), m_params(initial) {}
 
     void panelChanged(float percent) override {
-        Params p; p.percent = percent;
+        // The stop and start times ride along unchanged; the panel has no
+        // say over them here.
+        Params p = m_params;
+        p.percent = percent;
         dsp_preset_impl preset;
         retune_preset::make(p, preset);
         m_callback.on_preset_changed(preset);
@@ -40,6 +43,7 @@ public:
 private:
     dsp_preset_edit_callback & m_callback;
     HWND                       m_dlg;
+    Params                     m_params;
 };
 
 struct dialog_state {
@@ -58,7 +62,7 @@ bool build_panel(HWND dlg, dialog_state * st) {
     MapWindowPoints(NULL, dlg, (POINT *)&rc, 2);
     ShowWindow(placeholder, SW_HIDE);
 
-    st->host.reset(new dialog_host(*st->callback, dlg));
+    st->host.reset(new dialog_host(*st->callback, dlg, st->params));
     st->panel.reset(new retune_panel::Panel(*st->host));
     if (st->panel->create(dlg, rc, IDC_SLIDER, st->params.percent) == NULL) {
         st->panel.reset();
@@ -90,8 +94,10 @@ INT_PTR CALLBACK dialog_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
         case IDC_DEFAULTS:
             if (HIWORD(wp) == BN_CLICKED && st->panel) {
                 st->panel->setPercent(Params::defaults().percent);
+                Params p = st->params;
+                p.percent = Params::defaults().percent;
                 dsp_preset_impl preset;
-                retune_preset::make(Params::defaults(), preset);
+                retune_preset::make(p, preset);
                 st->callback->on_preset_changed(preset);
                 SetFocus(st->panel->wnd());
                 return TRUE;

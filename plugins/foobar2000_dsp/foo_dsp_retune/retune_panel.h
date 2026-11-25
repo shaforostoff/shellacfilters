@@ -17,6 +17,9 @@
  *  "2.6%" in the cents field is 2.6 % - and a comma works as the decimal
  *  point. Escape puts back what was there; up and down step as on the slider.
  *
+ *  Where the host says so, a Stop button too - the turntable's stop and start,
+ *  see retune_transport.h - with the ramp times in the context menu.
+ *
  *  Changes reach the host at most every 25 ms while a drag or a held key is
  *  under way, and at once when it ends.
  * ======================================== */
@@ -53,6 +56,18 @@ public:
 
     //! Default UI layout editing: the control takes no input while it is on.
     virtual bool panelLayoutEditMode() { return false; }
+
+    //! Whether to offer the Stop / Start button: in the main window, where
+    //! there is playback to stop, not in a dialog editing a preset.
+    virtual bool panelTransport() { return false; }
+
+    //! The stop and start ramp times, for the context menu to show and set.
+    virtual void panelRampTimes(float & stopSeconds, float & startSeconds) {
+        stopSeconds = 1.0f; startSeconds = 0.7f;
+    }
+    virtual void panelSetRampTimes(float stopSeconds, float startSeconds) {
+        (void)stopSeconds; (void)startSeconds;
+    }
 };
 
 //! Parses what was typed into a field. `centsField` says what a bare number
@@ -77,9 +92,11 @@ public:
     void refreshEngaged();   //!< ask the host again whether it is in the chain
     void refreshEditMode();  //!< layout editing switched on or off
     void flushPush();        //!< anything held back by the throttle goes now
+    void refreshTransport(); //!< the Stop / Start button's label and state
 
 private:
     static LRESULT CALLBACK wndProc(HWND, UINT, WPARAM, LPARAM);
+    static void transportChanged(void * ctx);
     static LRESULT CALLBACK editProc(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
     LRESULT handle(UINT msg, WPARAM wp, LPARAM lp);
     LRESULT handleEdit(HWND edit, UINT msg, WPARAM wp, LPARAM lp, bool & handled);
@@ -107,6 +124,8 @@ private:
     HWND     m_editPct = NULL;
     HWND     m_editCents = NULL;
     HWND     m_button = NULL;
+    HWND     m_transport = NULL;
+    bool     m_listening = false;
 
     float    m_value = 0.0f;
     bool     m_engaged = true;

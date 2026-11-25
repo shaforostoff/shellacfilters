@@ -12,6 +12,9 @@
  *     filtered out rather than folded back.
  *  7. Moving the control glides: no step in the waveform, and the ratio
  *     lands exactly on the target.
+ *     The stop and start, and a flushed cancel: the seek it computes from
+ *     foobar2000's reported position lands on the music being heard, at the
+ *     speed being heard.
  *  8. Stereo, mono and the generic path agree channel for channel.
  *  9. Throughput, printed.
  *
@@ -122,8 +125,8 @@ int main() {
     check(fabs(retune::percentOfCents(retune::centsOfPercent(3.7)) - 3.7) < 1e-9,
           "cents back to percent");
     {
-        retune::Params p; p.percent = 99.0f; p.sanitize();
-        retune::Params q; q.percent = (float)nan(""); q.sanitize();
+        retune::Params p = retune::Params::defaults(); p.percent = 99.0f; p.sanitize();
+        retune::Params q = retune::Params::defaults(); q.percent = (float)nan(""); q.sanitize();
         check(p.percent == (float)retune::kMaxPercent && q.percent == 0.0f,
               "sanitize clamps and drops NaN");
     }
@@ -284,6 +287,179 @@ int main() {
         r.process(n.data(), n.size(), after);
         r.drain(after);
         check(after == n, "back at 0 % after a seek, the input again, bit for bit");
+    }
+
+    // 7b -----------------------------------------------------------------
+    printf("stop and start\n");
+    {
+        const double rate = 44100, f = 440;
+        const size_t N = 44100 * 4;
+        const std::vector<float> in = sine(N, 1, f, rate);
+        Resampler r;
+        r.configure(1, rate, 1.0);
+        std::vector<float> out;
+        size_t pos = 0;
+        const size_t chunk = 512;
+        auto feed = [&](size_t frames) {
+            if (frames > N - pos) frames = N - pos;
+            const size_t made = r.process(&in[pos], frames, out);
+            pos += frames;
+            return made;
+        };
+        while (pos < 44100) feed(chunk);
+
+        r.rampTo(0.0, 1.0, 1.0);
+        const size_t before = out.size();
+        while (!r.stopped() && pos < N) feed(chunk);
+        const size_t rampOut = out.size() - before;
+        check(r.stopped() && rampOut >= 44099 && rampOut <= 44101,
+              "a 1 s stop is 1 s of output, then the resampler is stopped");
+        double tail = 0;
+        for (size_t i = out.size() - 2000; i < out.size(); ++i) tail += (double)out[i] * out[i];
+        check(sqrt(tail / 2000) < 0.01, "and the level has followed the speed down to nothing");
+
+        size_t madeStopped = 0;
+        for (int k = 0; k < 40; ++k) madeStopped += feed(chunk);
+        check(madeStopped == 0, "stopped, it makes nothing and holds what it is handed");
+
+        r.rampTo(1.0, 0.5, 1.0);
+        while (pos < N) feed(chunk);
+        r.drain(out);
+        check(!r.ramping() && r.speed() == 1.0, "a 0.5 s start lands exactly on full speed");
+
+        // Down takes half its length in input, up half of its: everything
+        // else is one frame out per frame in. So nothing skipped, nothing
+        // played twice.
+        const double want = (double)N + 0.5 * rate + 0.25 * rate;
+        check(fabs((double)out.size() - want) <= 3.0,
+              "every input frame played: N + 0.75 s out, the stop and start included");
+
+        double maxStep = 0;
+        for (size_t i = 1; i < out.size(); ++i) {
+            const double d = fabs((double)out[i] - out[i - 1]);
+            if (d > maxStep) maxStep = d;
+        }
+        check(maxStep <= 0.5 * 2 * kPi * f / rate * 1.02, "no click anywhere: stop, silence, start");
+    }
+    {
+        // Cancelled a third of the way down: back up from where it got to.
+        const double rate = 44100, f = 440;
+        const std::vector<float> in = sine(44100 * 3, 1, f, rate);
+        Resampler r;
+        r.configure(1, rate, 1.0);
+        std::vector<float> out;
+        size_t pos = 0;
+        while (pos < 22050) { r.process(&in[pos], 64, out); pos += 64; }
+        r.rampTo(0.0, 1.0, 1.0);
+        const size_t from = out.size();
+        while (out.size() - from < 13230) { r.process(&in[pos], 64, out); pos += 64; }
+        const double reached = r.speed();
+        r.rampTo(1.0, 0.7 * (1.0 - reached), 1.0);
+        bool everStopped = false;
+        while (pos + 64 <= in.size()) {
+            r.process(&in[pos], 64, out); pos += 64;
+            everStopped = everStopped || r.stopped();
+        }
+        double maxStep = 0;
+        for (size_t i = 1; i < out.size(); ++i) {
+            const double d = fabs((double)out[i] - out[i - 1]);
+            if (d > maxStep) maxStep = d;
+        }
+        char what[128];
+        snprintf(what, sizeof(what), "cancelled at %.0f %% speed: back up without stopping or a click",
+                 reached * 100);
+        check(!everStopped && reached > 0.6 && reached < 0.75 && r.speed() == 1.0
+              && maxStep <= 0.5 * 2 * kPi * f / rate * 1.02, what);
+    }
+
+    printf("flushed cancel\n");
+    {
+        retune::PositionLog log;
+        for (int i = 0; i < 5000; ++i) log.add(i, 2.0 * i, 0.001 * i);
+        double src = 0, sp = 0;
+        const bool mid = log.at(4500.5, src, sp) && fabs(src - 9001.0) < 1e-9
+                         && fabs(sp - 4.5005) < 1e-9;
+        const bool gone = !log.at(100.0, src, sp) && !log.at(5000.0, src, sp);
+        check(mid && gone && log.size() == retune::PositionLog::kCapacity,
+              "the log interpolates, keeps the newest 4096 points and refuses the rest");
+    }
+    {
+        // The DSP's half, simulated: chunks in, output counted (silence while
+        // stopped), a log point per chunk. foobar2000's half: the track
+        // position the decoder is at, less the DSP latency and the buffer, as
+        // it reports. Truth comes from the same run in 16-frame chunks, whose
+        // log is fine enough to read the heard input position straight off.
+        const double rate = 44100, T0 = 10.0, B = 1.0;
+        struct Sim {
+            Resampler r;
+            retune::PositionLog log;
+            double made = 0;
+            size_t fedIdx = 0;
+        };
+        auto step = [&](Sim & s, size_t chunk, size_t stopAt, const std::vector<float> & in) {
+            if (s.fedIdx == stopAt) s.r.rampTo(0.0, 1.0, s.r.speed());
+            std::vector<float> out;
+            const size_t n = s.r.process(&in[s.fedIdx], chunk, out);
+            s.fedIdx += chunk;
+            s.made += (s.r.stopped() && n == 0) ? (double)chunk : (double)n;
+            s.log.add(s.made, s.r.position(), s.r.speed());
+        };
+        struct Case { const char * what; double ratio; size_t stopAt; double pressAfter; };
+        const Case cases[] = {
+            { "mid-stop, heard at half speed: seek lands on the heard music and speed",
+              1.0, 44032, 1.5 },
+            { "standstill not yet paused: lands where the record stopped, at 0",
+              1.0, 44032, 2.5 },
+            { "running at +20 %, no stop: lands on what is heard",
+              1.2, (size_t)-1, 4.0 },
+        };
+        const std::vector<float> in = sine((size_t)(rate * 12), 1, 440, rate);
+        for (const Case & c : cases) {
+            Sim coarse, fine;
+            coarse.r.configure(1, rate, c.ratio);
+            fine.r.configure(1, rate, c.ratio);
+            coarse.log.add(0, coarse.r.position(), coarse.r.speed());
+            fine.log.add(0, fine.r.position(), fine.r.speed());
+            const double pressOut = (c.stopAt == (size_t)-1 ? 0.0 : 1.0 * rate) + c.pressAfter * rate;
+            while (coarse.made < pressOut) step(coarse, 1024, c.stopAt, in);
+            while (fine.fedIdx < coarse.fedIdx) step(fine, 16, c.stopAt, in);
+
+            const double D = T0 + coarse.r.fed() / rate;
+            const double L = coarse.r.latencyFrames() / rate;
+            const double reported = D - L - B;
+            double seek = 0, speed = 0;
+            const bool ok = retune::cancelPoint(coarse.log, rate, coarse.r.fed(), L,
+                                                reported, B, seek, speed);
+            double src = 0, trueSpeed = 0;
+            const bool known = fine.log.at(coarse.made - B * rate, src, trueSpeed);
+            const double truth = T0 + src / rate;
+            char what[192];
+            snprintf(what, sizeof(what), "%s (off by %.2f ms, %.2f %% speed)", c.what,
+                     (seek - truth) * 1000, (speed - trueSpeed) * 100);
+            check(ok && known && fabs(seek - truth) < 0.003 && fabs(speed - trueSpeed) < 0.01, what);
+        }
+        retune::PositionLog empty;
+        double seek = 0, speed = 0;
+        check(!retune::cancelPoint(empty, rate, 0, 0, 5.0, B, seek, speed),
+              "nothing logged: no seek, the plain cancel instead");
+    }
+    {
+        const double rate = 44100;
+        const std::vector<float> in = sine(44100 * 2, 1, 440, rate);
+        Resampler r;
+        r.configure(1, rate, 1.0);
+        r.startFrom(0.6, 1.0, 0.4 * 0.7);
+        const bool begins = r.ramping() && r.speed() == 0.6;
+        std::vector<float> out;
+        size_t pos = 0;
+        while (r.ramping() && pos + 64 <= in.size()) { r.process(&in[pos], 64, out); pos += 64; }
+        Resampler z;
+        z.configure(1, rate, 1.0);
+        z.startFrom(0.0, 1.0, 0.7);
+        std::vector<float> zo;
+        z.process(&in[0], 4410, zo);
+        check(begins && !r.ramping() && r.speed() == 1.0 && !z.stopped() && !zo.empty(),
+              "after the seek, it spins up from the heard speed, from a standstill too");
     }
 
     // 8 ------------------------------------------------------------------
