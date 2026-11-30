@@ -38,14 +38,17 @@ const slider_panel::row k_rows[] = {
 
 const size_t k_count = sizeof(k_rows) / sizeof(k_rows[0]);
 
-// v[2] and v[3] are the Bypass and Extra cautious checkboxes, the panel's
-// options (k_options below). Bypass is drawn on the delta checkbox's row,
-// ahead of it.
+// v[2], v[3] and v[4] are the Bypass, Decrackle and Deep top-band cleaning
+// checkboxes, the panel's options (k_options below). Bypass is drawn on the
+// delta checkbox's row, ahead of it. The panel cannot grey a box out, so Deep
+// top-band cleaning stays live with Decrackle off; its hint says it needs it.
+// (The Windows dialog greys it.)
 void to_values(const Params & p, bool bypass, double * v, bool & delta) {
     v[0] = p.sensitivity;
     v[1] = (double)p.order;
     v[2] = bypass ? 1.0 : 0.0;
-    v[3] = p.cautious ? 1.0 : 0.0;
+    v[3] = p.decrackle ? 1.0 : 0.0;
+    v[4] = p.deepTop ? 1.0 : 0.0;
     delta = p.delta;
 }
 
@@ -59,7 +62,8 @@ void write(const double * v, bool delta, dsp_preset & out) {
     Params p = Params::defaults();
     p.sensitivity = (float)v[0];
     p.order       = (int)(v[1] + 0.5);
-    p.cautious    = (v[3] != 0.0);
+    p.decrackle   = (v[3] != 0.0);
+    p.deepTop     = (v[4] != 0.0);
     p.delta       = delta;
     declick_preset::make(p, out, v[2] != 0.0);
 }
@@ -73,12 +77,17 @@ const slider_panel::option k_options[] = {
       "Passes the audio through untouched, for comparing against the repair. Whatever is "
       "already in the pipeline plays out first, so nothing is skipped or repeated. Saved "
       "with the preset.", true },
-    { "Extra cautious: repair the clicks, leave everything else",
-      "Repairs only the clicks the detector flags, and turns off every stage that works "
-      "on the audio around them: the click-shape fit, the crackle body, top-band and mid "
-      "stages, the flank repair and the crackle floor. Those take the carpet of crackle "
-      "under the clicks, and on some records a little of the music with it. With this on "
-      "the music is left as it is, and more crackle stays. Uses less CPU.", false },
+    { "Decrackle: take the crackle around the clicks too",
+      "On, the default: besides repairing the clicks the detector flags, it takes the "
+      "carpet of crackle under and around them - the click-shape fit, the crackle body, "
+      "top-band and mid stages, the flank repair and the crackle floor. On some records "
+      "those take a little of the music with it. Off, only the flagged clicks are "
+      "repaired and the music around them is left as it is; more crackle stays. Off "
+      "uses less CPU.", false },
+    { "Deep top-band cleaning: more crackle off above 4.5 kHz",
+      "Cleans the band above 4.5 kHz harder, as Declick did up to 1.1.3: more of the fine "
+      "crackle goes, and more of the air - cymbals, bright strings, sibilants - with it. "
+      "Off, the default, sounds more open. Needs Decrackle on.", false },
 };
 
 const slider_panel::spec k_spec = {

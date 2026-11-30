@@ -75,16 +75,18 @@ static const float kDefaultValue_ParamF = 0.4677f;  //Order, 128 - 64 below, 256
                                                    //seven-slider builds' default, which reads
                                                    //as 128 there too
 static const float kDefaultValue_ParamG = 1.0f;  //Dry/Wet, retired: storage only
-static const float kDefaultValue_ParamH = 0.0f;  //Extra cautious, off
+static const float kDefaultValue_ParamH = 1.0f;  //Decrackle, on
+static const float kDefaultValue_ParamI = 0.0f;  //Deep top-band cleaning, off
 
 static CFStringRef kParameterAName = CFSTR("Sensitv");
 static CFStringRef kParameterFName = CFSTR("Order");
-static CFStringRef kParameterHName = CFSTR("Extra cautious");
+static CFStringRef kParameterHName = CFSTR("Decrackle");
+static CFStringRef kParameterIName = CFSTR("Deep top-band cleaning");
 
-//Sensitivity, Model order and Extra cautious: the controls
+//Sensitivity, Model order, Decrackle and Deep top-band cleaning: the controls
 //Params::restrictToControls() keeps. The first two have the IDs they had when
-//there were seven sliders; Extra cautious came later and takes the next free
-//one. IDs 1..4 - Extent, MaxLen, Depth, Passes - and 6, Dry/Wet, still exist
+//there were seven sliders; the two switches came later and take the next free
+//ones. IDs 1..4 - Extent, MaxLen, Depth, Passes - and 6, Dry/Wet, still exist
 //as storage: AudioUnitSDK throws on restoring a saved state that names an
 //indexed parameter it does not have, which would refuse every preset an older
 //build saved. They are not listed (GetParameterList), have no info, and
@@ -93,9 +95,10 @@ enum {
 	kParam_A =0,
 	kParam_F =5,
 	kParam_G =6,            //Dry/Wet, retired: storage only
-	kParam_H =7,            //Extra cautious, a switch: on from 0.5
-	kParameterSlots=8,
-	kNumberOfParameters=3   //the ones a host sees
+	kParam_H =7,            //Decrackle, a switch: on from 0.5
+	kParam_I =8,            //Deep top-band cleaning, a switch: on from 0.5
+	kParameterSlots=9,
+	kNumberOfParameters=4   //the ones a host sees
 };
 
 #pragma mark ____Declick

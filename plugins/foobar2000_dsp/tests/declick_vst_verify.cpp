@@ -381,21 +381,22 @@ void testParameterMapping() {
 }
 
 //! Presets: the chunk keeps the seven-slot layout of the builds that had seven
-//! sliders, so presets travel both ways, and Extra cautious follows behind a
-//! marker.
+//! sliders, so presets travel both ways, and Decrackle and Deep top-band
+//! cleaning follow behind a marker.
 void testChunk() {
     // Order 64 (old 16 + 8 * floor(0.2 * 30.999) = 48, nearest 64) and two
     // distinct values, so a parameter read out of position cannot pass.
     Declick a(hostCallback), b(hostCallback);
     a.setParameter(kParamA, 0.11f);
     a.setParameter(kParamB, 0.2f);
-    a.setParameter(kParamC, 1.0f);
+    a.setParameter(kParamC, 0.0f);   // both switches away from their defaults
+    a.setParameter(kParamD, 1.0f);
 
     void * blob = NULL;
     const VstInt32 size = a.getChunk(&blob, true);
     char d[96]; snprintf(d, sizeof d, "%d bytes", (int)size);
-    check(size == (VstInt32)(kChunkSlots * sizeof(float)) && kChunkSlots == 9,
-          "a chunk is the old seven-float layout, then the marker and Extra cautious", d);
+    check(size == (VstInt32)(kChunkSlots * sizeof(float)) && kChunkSlots == 10,
+          "a chunk is the old seven-float layout, then the marker and the two switches", d);
 
     const float * slots = (const float *)blob;
     snprintf(d, sizeof d, "%.4f %.4f %.4f %.4f", slots[1], slots[2], slots[3], slots[4]);
@@ -410,32 +411,63 @@ void testChunk() {
     b.setChunk(blob, size, true);
     char t[64] = { 0 };
     b.getParameterDisplay(kParamB, t);
-    snprintf(d, sizeof d, "%.3f, %s, %.0f", b.getParameter(kParamA), t, b.getParameter(kParamC));
-    check(b.getParameter(kParamA) == 0.11f && atof(t) == 64.0 && b.getParameter(kParamC) == 1.0f,
+    snprintf(d, sizeof d, "%.3f, %s, %.0f, %.0f", b.getParameter(kParamA), t,
+             b.getParameter(kParamC), b.getParameter(kParamD));
+    check(b.getParameter(kParamA) == 0.11f && atof(t) == 64.0 && b.getParameter(kParamC) == 0.0f
+          && b.getParameter(kParamD) == 1.0f,
           "every parameter survives a chunk round trip", d);
 
-    // Extra cautious is the core's: on, the plug-in is the AR repair alone,
-    // with that latency, and the same output as the core run that way.
+    // Decrackle is the core's: off, the plug-in is the AR repair alone, with
+    // that latency, and the same output as the core run that way.
     {
         Declick on(hostCallback), ref(hostCallback);
-        on.setParameter(kParamC, 1.0f);
+        on.setParameter(kParamC, 0.0f);
         std::vector<double> inL, inR, oL, oR, rL, rR;
         std::vector<int> at;
         makeSignal(inL, inR, at, 20000, true);
         runBlocks(on, inL, inR, oL, oR, oneBlockSize(512));
         runBlocks(ref, inL, inR, rL, rR, oneBlockSize(512));
         declick::Params p = wrapperDefaults();
-        p.cautious = true;
+        p.decrackle = false;
         declick::Config cc;
         cc.compute(p, (double)kRate);
         char dl[64];
         snprintf(dl, sizeof dl, "latency %d, core %d", (int)on.getGetTailSize(), cc.latency);
-        check(on.getGetTailSize() == cc.latency, "Extra cautious reports the AR repair's latency", dl);
+        check(on.getGetTailSize() == cc.latency, "Decrackle off reports the AR repair's latency", dl);
         snprintf(dl, sizeof dl, "worst %.3e", fmax(worstDiff(oL, rL), worstDiff(oR, rR)));
         check(fmax(worstDiff(oL, rL), worstDiff(oR, rR)) > 0.0, "and changes the output", dl);
         memset(t, 0, sizeof t);
         on.getParameterDisplay(kParamC, t);
+        check(strcmp(t, "off") == 0, "and displays as off", t);
+    }
+
+    // Deep top-band cleaning is the core's too, and goes in live: same
+    // latency, the core's output with deepTop.
+    {
+        Declick deep(hostCallback);
+        deep.setParameter(kParamD, 1.0f);
+        std::vector<double> inL, inR, oL, oR;
+        std::vector<int> at;
+        makeSignal(inL, inR, at, 20000, true);
+        runBlocks(deep, inL, inR, oL, oR, oneBlockSize(512));
+        declick::Params p = wrapperDefaults();
+        p.deepTop = true;
+        declick::Config cc;
+        cc.compute(p, (double)kRate);
+        char dl[64];
+        snprintf(dl, sizeof dl, "latency %d, core %d", (int)deep.getGetTailSize(), cc.latency);
+        check(deep.getGetTailSize() == cc.latency, "Deep top-band cleaning keeps the latency", dl);
+        memset(t, 0, sizeof t);
+        deep.getParameterDisplay(kParamD, t);
         check(strcmp(t, "on") == 0, "and displays as on", t);
+        Declick fresh(hostCallback);
+        memset(t, 0, sizeof t);
+        fresh.getParameterDisplay(kParamC, t);
+        char u[64] = { 0 };
+        fresh.getParameterDisplay(kParamD, u);
+        snprintf(dl, sizeof dl, "Decrackle %s, Deep %s", t, u);
+        check(strcmp(t, "on") == 0 && strcmp(u, "off") == 0,
+              "a fresh instance opens Decrackle on, Deep top-band cleaning off", dl);
     }
 
     // A chunk an older build saved: its own Extent, MaxLen, Depth, Passes and
@@ -443,16 +475,19 @@ void testChunk() {
     {
         Declick c(hostCallback);
         float old[7] = { 0.8f, 0.1f, 0.9f, 0.0f, 1.0f, 0.62f, 0.5f };  // order 160
-        c.setParameter(kParamC, 1.0f);   // an older chunk has none: loads as off
+        c.setParameter(kParamC, 0.0f);   // an older chunk has neither switch:
+        c.setParameter(kParamD, 1.0f);   // loads the defaults
         c.setChunk(old, (VstInt32)sizeof old, true);
-        check(c.getParameter(kParamC) == 0.0f, "an older build's chunk loads Extra cautious off");
+        check(c.getParameter(kParamC) == 1.0f && c.getParameter(kParamD) == 0.0f,
+              "an older build's chunk loads Decrackle on, Deep top-band cleaning off");
         // and one whose host claims more bytes than it holds is believed only
         // as far as the marker
         {
-            float padded[kChunkSlots] = { 0.8f, 0.1f, 0.9f, 0.0f, 1.0f, 0.62f, 0.5f, 0.0f, 1.0f };
+            float padded[kChunkSlots] = { 0.8f, 0.1f, 0.9f, 0.0f, 1.0f, 0.62f, 0.5f, 0.0f, 0.0f, 1.0f };
             Declick e(hostCallback);
             e.setChunk(padded, (VstInt32)sizeof padded, true);
-            check(e.getParameter(kParamC) == 0.0f, "a long chunk without the marker loads it off");
+            check(e.getParameter(kParamC) == 1.0f && e.getParameter(kParamD) == 0.0f,
+                  "a long chunk without the marker loads the defaults");
         }
         memset(t, 0, sizeof t);
         c.getParameterDisplay(kParamB, t);
@@ -476,7 +511,7 @@ void testChunk() {
 
     // Out-of-range values in a stored preset must be pinned, not trusted.
     Declick c(hostCallback);
-    float wild[kChunkSlots] = { -3.0f, 4.0f, -0.5f, 2.0f, -1.0f, 9.0f, -9.0f, kChunkMarkerValue, 7.0f };
+    float wild[kChunkSlots] = { -3.0f, 4.0f, -0.5f, 2.0f, -1.0f, 9.0f, -9.0f, kChunkMarkerValue, 7.0f, -7.0f };
     c.setChunk(wild, (VstInt32)sizeof wild, true);
     bool pinned = true;
     for (int i = 0; i < kNumParameters; ++i) {

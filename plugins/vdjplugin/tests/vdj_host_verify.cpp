@@ -274,7 +274,7 @@ int main(int argc, char ** argv) {
     const std::string dir = argv[1];
     printf("  modules from %s\n", dir.c_str());
 
-    verifyBuffer<vdj::DeclickEngine>(dir, "Declick", "Declick", 3);   // two sliders, Extra cautious
+    verifyBuffer<vdj::DeclickEngine>(dir, "Declick", "Declick", 4);   // two sliders, two switches
     verifyBuffer<vdj::DehumEngine>(dir, "Dehum", "Dehum", 6);
 
     return finish("vdj_host_verify");

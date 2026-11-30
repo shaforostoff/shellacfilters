@@ -261,30 +261,33 @@ Add *Declick (AR interpolation)* to the chain and press **Configure selected**.
 | --- | --- |
 | **Sensitivity** | The one to reach for. Raise it until the crackle goes, then back off as soon as the music starts to dull. Maps onto the trigger threshold in robust sigmas: 0 → 6.0σ, 1 → 2.5σ. Default **0.9** (2.85σ). Runs that barely cross the trigger are only partly repaired — half of what the model says is wrong at the trigger, rising to all of it 3.5σ above — so the default reaches small clicks without taking much from clean records; on clean records 0.7–0.8 takes less still. See [Dense crackle](#dense-crackle). |
 | **Model order** | **64**, **128** (default) or **256**. Higher orders model the music better, so they change clean records least, and remove isolated clicks better; but they also predict some short clicks well enough to miss them on heavily crackled transfers. 128 is the balance. 64 costs about 0.6× the CPU of 128 and gives up surprisingly little — the one for a slow machine; 256 costs about 2.1×. In the VST2, AU and VirtualDJ ports the slider reads as the old 16–256-in-eights one did, snapped to the nearest of the three (below 96 → 64, below 192 → 128), so positions saved by older builds keep their meaning. See [Choosing settings](#choosing-settings) and [Does more CPU help?](#does-more-cpu-help). |
-| **Extra cautious** | Off by default. On, Declick is the AR detect-and-interpolate repair and nothing else: the shape fit, the body, fine, micro and mid stages, the flank repair and the crackle floor are off, and so are the carpet and Poisson keys, which only gate them. Those stages work on the audio around the flagged samples, and on some records some of what they take is music; with this on, only the flagged samples change, and below 1.2 kHz most of them are given their low band back (the [low keep](#the-low-keep), which is on in both modes). More crackle stays (the carpet under the clicks, and the bodies and ringing of the clicks that are repaired). It also cuts the latency from ~257 ms to ~48 ms at 44.1 kHz and the CPU to about 0.4×. A checkbox in foobar2000, a switch in the VST2 (`Caution`), AU and VirtualDJ ports. See [Extra cautious](#extra-cautious-the-ar-repair-alone). |
-| **Bypass** | Passes the audio through untouched, for comparing against the repair. Ticking it first plays out what is already in the pipeline, processed, so nothing is skipped or repeated; unticking it starts the pipeline afresh (one latency's worth of audio is held back, as after a Model order move, with no warm start). Latency is 0 while it is on. Saved with the preset, appended after Extra cautious, so older builds still read it and ignore it. foobar2000 only: the other hosts have a bypass of their own. |
+| **Decrackle** | On by default. Off, Declick is the AR detect-and-interpolate repair and nothing else: the shape fit, the body, fine, micro and mid stages, the flank repair and the crackle floor are off, and so are the carpet and Poisson keys, which only gate them. Those stages work on the audio around the flagged samples, and on some records some of what they take is music; with Decrackle off, only the flagged samples change, and below 1.2 kHz most of them are given their low band back (the [low keep](#the-low-keep), which is on either way). More crackle stays (the carpet under the clicks, and the bodies and ringing of the clicks that are repaired). Off also cuts the latency from ~257 ms to ~48 ms at 44.1 kHz and the CPU to about 0.4×. A checkbox in foobar2000, a switch in the VST2 (`Decrackl`), AU and VirtualDJ ports. See [Decrackle off](#decrackle-off-the-ar-repair-alone). |
+| **Deep top-band cleaning** | Off by default. On, the fine and micro stages clip each bin from 4.5 kHz up to twice its background instead of four times, as Declick did up to 1.1.3: more of the fine crackle goes, and more of the air — cymbals, bright strings, sibilants — with it. It goes in live, and the latency does not change. It does nothing with Decrackle off, where those stages are off; the foobar2000 dialog greys it out then. A checkbox in foobar2000, a switch in the VST2 (`Deep top`), AU and VirtualDJ ports. See [Clip ×4 and Deep top-band cleaning](#clip-4-and-deep-top-band-cleaning). |
+| **Bypass** | Passes the audio through untouched, for comparing against the repair. Ticking it first plays out what is already in the pipeline, processed, so nothing is skipped or repeated; unticking it starts the pipeline afresh (one latency's worth of audio is held back, as after a Model order move, with no warm start). Latency is 0 while it is on. Saved with the preset, last, after the two switches, so older builds still read it and ignore it. foobar2000 only: the other hosts have a bypass of their own. |
 | **Delta** | Delta monitoring, for testing: outputs input minus output, so you hear what the repair takes out. It should be crackle and clicks and nothing else; music heard in it is collateral damage, and the cue to lower Sensitivity. Saved with the preset, so untick it when done. foobar2000 only. |
 
-### Extra cautious: the AR repair alone
+### Decrackle off: the AR repair alone
 
-`Params::cautious`, applied in `Config::compute()`; `declick_cli --cautious`.
+`Params::decrackle`, applied in `Config::compute()`; `declick_cli --no-decrackle`
+(`--cautious`, its name before release, still works). It was measured as
+"Extra cautious", the same switch the other way round.
 Measured on the 39 Pedro Laurenz shellac transfers that have a sample-aligned
 decrackled version (2026-11-08, `research/cautious/c01_stages.py` and
 `c03_summary.py`). For each, the removal that the decrackled version does not
 make (per STFT cell, what Declick takes beyond what the decrackled version
 takes, relative to the input) stands in for music taken. Default Declick:
-−26 to −42 dB. Extra cautious: −32 to −50 dB, 0.6–11 dB less, less on every
+−26 to −42 dB. Decrackle off: −32 to −50 dB, 0.6–11 dB less, less on every
 song. Of the stages it turns off, on the eight .m4a transfers the body stage
 accounts for most of it (median −31 dB on its own), then the flank repair, the
 shape fit and the crackle floor (−41 to −43 dB); on the .flac transfers it is
 spread over the crackle floor, the body, fine and mid stages (−44 to −47 dB).
 What is left is the AR repair's own. Total removal falls by 0.8–5.6 dB.
-With it off the output is bit-identical to before it existed.
+With Decrackle on the output was bit-identical to before the switch existed.
 
 #### The low keep
 
-`Config::lowKeep`, `declick_cli --low-keep 0|1`; on by default and in Extra
-cautious too. Measured against vinyl transfers of seven of the recordings,
+`Config::lowKeep`, `declick_cli --low-keep 0|1`; on by default and with
+Decrackle off too. Measured against vinyl transfers of seven of the recordings,
 lined up to the shellac ones to the sample (2026-11-12,
 [docs/stages-vinyl.md](../../docs/stages-vinyl.md)): above 2 kHz everything
 the AR repair removes is absent from the vinyl, and below 1 kHz almost none of
@@ -301,19 +304,21 @@ output differs from the input 2.9 ms either side of a run as well, below
 1.2 kHz, and by less than the repair alone changed it. It sits between the
 repair and the body stage and delays by whole blocks, 1024 samples at 44.1 kHz.
 
-On the seven songs Extra cautious takes 13–15 dB less below 1 kHz, and the
+On the seven songs Decrackle off takes 13–15 dB less below 1 kHz, and the
 default 2–3 dB less (there the low pop stage is most of the removal). From the
 clean controls: Malvon −35.1 → −35.8 dB, *Olga* −45.7 → −47.4, *El Marne*
 −29.5 → −31.1. `--low-keep 0` is bit-identical to the build before it. Cost:
-+5% at the defaults, +8% in Extra cautious.
++5% at the defaults, +8% with Decrackle off.
 
-Presets keep their layout. foobar2000 appends it after delta without
-changing the preset version, so an older build reads the preset as before and
-ignores it; a preset from before it reads as off. The VST2 chunk appends it
-after the seven old slots, behind a marker, so an older build reads its seven
-and a seven-slot chunk reads as off. The AU gives it ID 7: a state saved with
-it does **not** restore in an older AU build, which refuses indexed IDs it does
-not have. VirtualDJ declares it as a switch at id 9, after the sliders.
+Presets keep their layout. foobar2000 appends Decrackle and Deep top-band
+cleaning after delta, then Bypass, without changing the preset version, so an
+older build reads the preset as before and ignores them; a preset from before
+them reads them as their defaults, Decrackle on and Deep top-band cleaning off.
+The VST2 chunk appends the two switches after the seven old slots, behind a
+marker, so an older build reads its seven and a seven-slot chunk reads as the
+defaults. The AU gives them IDs 7 and 8: a state saved with them does **not**
+restore in an older AU build, which refuses indexed IDs it does not have.
+VirtualDJ declares them as switches at ids 9 and 10, after the sliders.
 
 That is all a user can reach. The core still has Extent (0.5), Max repair
 (4 ms), Repair depth (1) and Passes (2), and the CLI still sets them, but every
@@ -326,7 +331,7 @@ Dry/Wet went too, and the repair is always fully wet. A declicker blended with
 its input gives every click back at the blend's level: at half wet a click is
 only 6 dB down, still plainly a click, and whatever music the repair took comes
 back by the same proportion, so a blend trades the two evenly where Sensitivity
-and Extra cautious trade them selectively. The one setting worth having was 0,
+and Decrackle trade them selectively. The one setting worth having was 0,
 a bypass, and every host has one of its own (in foobar2000, the Bypass
 checkbox). The core keeps `dryWet` for the CLI (`-w`) and the tests.
 
@@ -336,9 +341,9 @@ Model order snapped to the nearest of 64/128/256, and its Extent, Max repair,
 Repair depth, Passes and Dry/Wet are ignored (a chain saved with Dry/Wet at 0,
 once a bypass, now repairs). Written the other way, Dry/Wet goes out as 1, so
 an older build opens a new preset fully wet. The VST2 parameter list is now
-Sensitv, Order and Caution: Caution took index 2, which was Dry/Wet, so host
-automation recorded on Dry/Wet by an older build would now move Extra
-cautious. The AU keeps Dry/Wet's ID 6 as unlisted storage, and VirtualDJ leaves
+Sensitv, Order, Decrackl and Deep top: Decrackl took index 2, which was
+Dry/Wet, so host automation recorded on Dry/Wet by an older build would now
+move Decrackle. The AU keeps Dry/Wet's ID 6 as unlisted storage, and VirtualDJ leaves
 its id 7 unused.
 What is saved here opens in an older build with those four at their defaults.
 
@@ -1467,7 +1472,9 @@ version swapped in, only the band above 4 kHz was heard as clean.
 **The stage** (`Config::fine`). An STFT of the repaired audio, with frames of
 ~2.9 ms (128 samples at 44.1 and 48 kHz, 256 at 96 kHz), hop N/4 and a
 square-root Hann either side. Each bin from 4.5 kHz to 20 kHz is clipped to
-twice its background, and never cut by more than 18 dB.
+twice its background, and never cut by more than 18 dB. (Four times since
+Declick 1.1.3, with Deep top-band cleaning for twice: see [Clip ×4 and Deep
+top-band cleaning](#clip-4-and-deep-top-band-cleaning).)
 
 * **The background** is the louder of two 20th percentiles of the bin's
   magnitude: over the 16 frames before and over the 16 after, ~12 ms each.
@@ -2738,6 +2745,28 @@ Todos flacs it gives back 1–1.6 dB (D'Arienzo *Corrientes y Esmeralda* 7.2 →
 una milonga*, Demare *Están sonando las ocho*, D'Arienzo *Corrientes y
 Esmeralda*, Fresedo *Corazón mío*), the stronger of the two ramps was chosen.
 Scripts: `research/stages/s40_finefloor.py`, `s41_carpet.py`, `s42_mask.py`.
+All of this was measured and heard with the fine and micro stages clipping at
+twice the background, the clip now under Deep top-band cleaning.
+
+#### Clip ×4 and Deep top-band cleaning
+
+`Config::fineAlpha` and `microAlpha`, 4 by default; `Params::deepTop` sets both
+to 2, as up to 1.1.3 (`declick_cli --deep-top`; `--fine-alpha` and
+`--micro-alpha` win over it). Measured on the same 90 songs before the
+back-off, the clip at four times the background instead of twice takes, at
+7–10 / 10–14 kHz, 2.3 / 2.8 dB from the shellac copies instead of 3.5 / 4.9,
+and 1.4 / 1.95 dB from the cleaner copies instead of 2.0 / 3.0: about as much
+less from both, so like the key's threshold it trades crackle left for music
+kept rather than telling them apart. It was auditioned on six songs (clip ×3,
+×4 and the carpet key off, 2026-11-22) and ×4 made the default on 2026-11-30.
+×4 and the back-off together have not been auditioned as a pair. They overlap:
+at ×4 the clip already leaves a loud band mostly alone, so the back-off has
+less to give back — on `declick_verify`'s synthetic loud band it takes 0.110 of
+the band against 0.117 without the back-off, where at ×2 it takes 0.158
+against 0.284. Whole songs (`declick_regress.py`, ten songs, both chains):
+removal 0–0.15 dB less than at ×2, the same clamped estimates and
+out-of-range events. Deep top-band cleaning reads per hop and sizes nothing,
+so it goes in live.
 
 ---
 

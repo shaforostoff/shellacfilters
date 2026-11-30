@@ -87,6 +87,7 @@ Declick::Declick(AudioUnit component)
 	SetParameter(kParam_A, kDefaultValue_ParamA );
 	SetParameter(kParam_F, kDefaultValue_ParamF );
 	SetParameter(kParam_H, kDefaultValue_ParamH );
+	SetParameter(kParam_I, kDefaultValue_ParamI );
 	//the unlisted slots hold the old builds' default positions for Extent,
 	//MaxLen, Depth, Passes and Dry/Wet, so a state saved here opens in one of
 	//those sounding as it does here. Nothing here reads them.
@@ -172,6 +173,13 @@ ComponentResult			Declick::GetParameterInfo(AudioUnitScope		inScope,
                 outParameterInfo.maxValue = 1.0;
                 outParameterInfo.defaultValue = kDefaultValue_ParamH;
                 break;
+            case kParam_I:
+                AUBase::FillInParameterName (outParameterInfo, kParameterIName, false);
+                outParameterInfo.unit = kAudioUnitParameterUnit_Boolean;
+                outParameterInfo.minValue = 0.0;
+                outParameterInfo.maxValue = 1.0;
+                outParameterInfo.defaultValue = kDefaultValue_ParamI;
+                break;
 			default:
                 result = kAudioUnitErr_InvalidParameter;
                 break;
@@ -188,7 +196,7 @@ ComponentResult			Declick::GetParameterInfo(AudioUnitScope		inScope,
 //~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 //	Declick::GetParameterList
 //~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-//The base class lists every indexed slot, 0..7. Only three of them are
+//The base class lists every indexed slot, 0..8. Only four of them are
 //controls; the rest are kept so that older saved states restore.
 ComponentResult			Declick::GetParameterList(AudioUnitScope		inScope,
                                                         AudioUnitParameterID	*outParameterList,
@@ -198,7 +206,7 @@ ComponentResult			Declick::GetParameterList(AudioUnitScope		inScope,
 		outNumParameters = 0;
 		return noErr;
 	}
-	static const AudioUnitParameterID live[kNumberOfParameters] = { kParam_A, kParam_F, kParam_H };
+	static const AudioUnitParameterID live[kNumberOfParameters] = { kParam_A, kParam_F, kParam_H, kParam_I };
 	if (outParameterList != NULL) {
 		for (UInt32 i = 0; i < kNumberOfParameters; ++i) outParameterList[i] = live[i];
 	}
@@ -268,7 +276,8 @@ declick::Params Declick::paramsFromControls()
 {
 	const float s[declick::Params::kSliderCount] = { GetParameter( kParam_A ),
 	                     GetParameter( kParam_F ) };
-	return declick::Params::fromSliders(s, GetParameter( kParam_H ) >= 0.5f);
+	return declick::Params::fromSliders(s, GetParameter( kParam_H ) >= 0.5f,
+	                                       GetParameter( kParam_I ) >= 0.5f);
 }
 
 //~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -285,8 +294,8 @@ void Declick::updateConfig()
 	declick::Config next;
 	next.compute(p, rate);
 
-	//Sensitivity needs the same buffers, so it goes in live. Model
-	//order and Extra cautious resize the pipeline and cannot.
+	//Sensitivity and Deep top-band cleaning need the same buffers, so they go
+	//in live. Model order and Decrackle resize the pipeline and cannot.
 	if (!needsPrime && next.structurallyEquals(cfg)
 		&& chanL.retune(next) && chanR.retune(next)) {
 		cfg = next;
@@ -311,7 +320,7 @@ void Declick::updateConfig()
 	if (next.latency != reportedLatency) {
 		reportedLatency = next.latency;
 		//the AU's ioChanged(): the host re-reads GetLatency() when it is told
-		//the property moved. Only Model order, Extra cautious and the rate get here.
+		//the property moved. Only Model order, Decrackle and the rate get here.
 		PropertyChanged(kAudioUnitProperty_Latency, kAudioUnitScope_Global, 0);
 	}
 }

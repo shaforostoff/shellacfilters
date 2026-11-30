@@ -48,7 +48,8 @@ void compare(const declick::Params & got, const declick::Params & want,
     check(got.passes == want.passes, "passes");
     check(got.order  == want.order,  "order");
     check(got.delta  == want.delta,  "delta");
-    check(got.cautious == want.cautious, "cautious");
+    check(got.decrackle == want.decrackle, "decrackle");
+    check(got.deepTop == want.deepTop, "deepTop");
 }
 
 declick::Params roundTrip(const declick::Params & in) {
@@ -67,7 +68,7 @@ void makeLegacyV1(const declick::Params & p, dsp_preset & out) {
     builder.finish(declick_preset::guid(), out);
 }
 
-//! A version-3 preset, as written before `cautious` was appended to it.
+//! A version-3 preset, as written before `decrackle` was appended to it.
 void makeLegacyV3(const declick::Params & p, dsp_preset & out) {
     dsp_preset_builder builder;
     builder << (t_uint32)3;
@@ -101,7 +102,8 @@ int main() {
         p.sensitivity = 0.8125f;   // exact in binary, no rounding to argue about
         p.order       = 256;
         p.delta       = true;
-        p.cautious    = true;
+        p.decrackle   = false;
+        p.deepTop     = true;
         compare(roundTrip(p), p, "non-default values round-trip");
         p.order = 64;
         compare(roundTrip(p), p, "order 64 round-trips");
@@ -180,8 +182,8 @@ int main() {
         compare(got, want, "version-2 preset upgrades");
     }
 
-    // 4c. A version-3 preset from before Extra cautious loads with it off and
-    //     everything else as saved.
+    // 4c. A version-3 preset from before the switches loads with Decrackle on,
+    //     Deep top-band cleaning off and everything else as saved.
     {
         declick::Params p = declick::Params::defaults();
         p.sensitivity = 0.8125f;
@@ -189,17 +191,18 @@ int main() {
         p.delta       = true;
         dsp_preset_impl preset;
         makeLegacyV3(p, preset);
-        compare(declick_preset::parse(preset), p, "version-3 preset without cautious");
+        compare(declick_preset::parse(preset), p, "version-3 preset without the switches");
     }
 
-    // 4d. And the other way: a build from before Extra cautious reads up to
+    // 4d. And the other way: a build from before the switches reads up to
     //     delta and stops, so what it reads must be where it was.
     {
         declick::Params p = declick::Params::defaults();
         p.sensitivity = 0.8125f;
         p.order       = 256;
         p.delta       = true;
-        p.cautious    = true;
+        p.decrackle   = false;
+        p.deepTop     = true;
         dsp_preset_impl preset;
         declick_preset::make(p, preset);
         dsp_preset_parser parser(preset);
@@ -214,7 +217,7 @@ int main() {
         check(delta == 1u, "delta");
     }
 
-    // 4e. Bypass, foobar2000's own, after cautious: it round-trips, it is
+    // 4e. Bypass, foobar2000's own, last: it round-trips, it is
     //     off when not asked for and in a preset from before it, and it moves
     //     nothing in front of it.
     {
@@ -222,7 +225,8 @@ int main() {
         p.sensitivity = 0.8125f;
         p.order       = 256;
         p.delta       = true;
-        p.cautious    = true;
+        p.decrackle   = false;
+        p.deepTop     = true;
         bool bypass = false;
         dsp_preset_impl preset;
         declick_preset::make(p, preset, true);
@@ -248,6 +252,24 @@ int main() {
         bypass = true;
         declick_preset::parse(preset, &bypass);
         check(!bypass, "a foreign preset reads bypass off");
+    }
+
+    // 4f. A preset that ends at Decrackle reads Deep top-band cleaning and
+    //     Bypass off, and everything in front of them as saved.
+    {
+        declick::Params p = declick::Params::defaults();
+        p.sensitivity = 0.8125f;
+        p.decrackle   = false;
+        dsp_preset_impl preset;
+        dsp_preset_builder builder;
+        builder << (t_uint32)3;
+        builder << p.sensitivity << p.extent << p.maxLengthMs << p.depth << p.dryWet;
+        builder << (t_uint32)p.passes << (t_uint32)p.order << (t_uint32)0;
+        builder << (t_uint32)0;   // decrackle off, and nothing after it
+        builder.finish(declick_preset::guid(), preset);
+        bool bypass = true;
+        compare(declick_preset::parse(preset, &bypass), p, "preset without deepTop");
+        check(!bypass, "and bypass off");
     }
 
     // 5. A preset belonging to somebody else is ignored, not misread.

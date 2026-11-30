@@ -333,9 +333,11 @@ to mean the same thing in every port or the measurements in the foobar2000
 README stop describing any of them. `declick_vdj_verify` and `dehum_vdj_verify`
 pin the default positions against `Params::defaults()`. Declick now offers
 only **Sensitivity** (id 1) and **Model order** (id 6), the ids they had among
-the seven, and one switch, **Extra cautious** (id 9, off by default): the AR
-repair alone, every later stage off. See the foobar2000 README, *Extra
-cautious*. Dry/Wet (id 7) is gone and the repair is always fully wet;
+the seven, and two switches: **Decrackle** (id 9, on by default; off is the
+AR repair alone, every later stage off) and **Deep top-band cleaning** (id 10,
+off by default; on, the top band is cleaned as hard as up to 1.1.3). See the
+foobar2000 README, *Decrackle off* and *Clip ×4 and Deep top-band cleaning*.
+Dry/Wet (id 7) is gone and the repair is always fully wet;
 VirtualDJ's own effect switch is the bypass. The warm start (see
 [below](#warm-start-declick)) is always on; the switch it had at id 8 is gone.
 Dehum keeps its first six sliders, ids 1–6, and loses Dry/Wet (id 7) the same

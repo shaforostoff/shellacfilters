@@ -26,9 +26,10 @@ void make(const Params & params, dsp_preset & out, bool bypass) {
     builder << (t_uint32)p.passes << (t_uint32)p.order;
     builder << (t_uint32)(p.delta ? 1 : 0);
     // Appended without a version bump: an older build reads up to delta and
-    // never looks further, so it still opens this preset (without the flag).
-    builder << (t_uint32)(p.cautious ? 1 : 0);
-    builder << (t_uint32)(bypass ? 1 : 0);   // likewise, after cautious
+    // never looks further, so it still opens this preset (without these).
+    builder << (t_uint32)(p.decrackle ? 1 : 0);
+    builder << (t_uint32)(p.deepTop ? 1 : 0);
+    builder << (t_uint32)(bypass ? 1 : 0);   // foobar2000's own, last
     builder.finish(guid(), out);
 }
 
@@ -48,14 +49,17 @@ Params parse(const dsp_preset & in, bool * bypass) {
                 parser >> tmp.dryWet >> passes >> order;
                 if (ver >= 3u) parser >> delta;       // absent before version 3
                 if (ver >= 3u) {
-                    // Extra cautious, appended to version 3 later; absent in a
-                    // preset saved before it was, which reads as off.
-                    t_uint32 cautious = 0, byp = 0;
-                    try { parser >> cautious; } catch (...) { cautious = 0; }
-                    tmp.cautious = (cautious != 0);
-                    // Bypass, appended after it; absent reads as off.
+                    // Decrackle, Deep top-band cleaning and Bypass, appended
+                    // to version 3 later. Each one absent in a preset saved
+                    // before it was reads as its default: Decrackle on, the
+                    // other two off.
+                    t_uint32 dc = 1, deep = 0, byp = 0;
+                    try { parser >> dc; } catch (...) { dc = 1; }
+                    try { parser >> deep; } catch (...) { deep = 0; }
                     try { parser >> byp; } catch (...) { byp = 0; }
+                    tmp.decrackle = (dc != 0);
                     bypassed = (byp != 0);
+                    tmp.deepTop = (deep != 0);
                 }
                 tmp.passes = (int)passes;
                 tmp.order = (int)order;
