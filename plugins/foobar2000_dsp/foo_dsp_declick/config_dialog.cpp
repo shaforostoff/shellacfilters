@@ -63,12 +63,18 @@ const wchar_t * const k_bypass_help =
     L"already in the pipeline plays out first, so nothing is skipped or repeated. Saved "
     L"with the preset.";
 
-const wchar_t * const k_cautious_help =
-    L"Repairs only the clicks the detector flags, and turns off every stage that works "
-    L"on the audio around them: the click-shape fit, the crackle body, top-band and mid "
-    L"stages, the flank repair and the crackle floor. Those take the carpet of crackle "
-    L"under the clicks, and on some records a little of the music with it. With this on "
-    L"the music is left as it is, and more crackle stays. Uses less CPU.";
+const wchar_t * const k_decrackle_help =
+    L"On, the default: besides repairing the clicks the detector flags, it takes the "
+    L"carpet of crackle under and around them - the click-shape fit, the crackle body, "
+    L"top-band and mid stages, the flank repair and the crackle floor. On some records "
+    L"those take a little of the music with it. Off, only the flagged clicks are "
+    L"repaired and the music around them is left as it is; more crackle stays. Off "
+    L"uses less CPU.";
+
+const wchar_t * const k_deeptop_help =
+    L"Cleans the band above 4.5 kHz harder, as Declick did up to 1.1.3: more of the fine "
+    L"crackle goes, and more of the air - cymbals, bright strings, sibilants - with it. "
+    L"Off, the default, sounds more open. Needs Decrackle on.";
 
 const wchar_t * const k_delta_help =
     L"Outputs what the repair takes out - the input minus the output - instead of the "
@@ -140,7 +146,10 @@ void load_controls(HWND dlg, dialog_state * st) {
         refresh_label(dlg, k_sliders[i], v);
     }
     CheckDlgButton(dlg, IDC_BYPASS, st->bypass ? BST_CHECKED : BST_UNCHECKED);
-    CheckDlgButton(dlg, IDC_CAUTIOUS, st->params.cautious ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(dlg, IDC_DECRACKLE, st->params.decrackle ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(dlg, IDC_DEEPTOP, st->params.deepTop ? BST_CHECKED : BST_UNCHECKED);
+    // Deep top-band cleaning acts on stages that Decrackle off turns off.
+    EnableWindow(GetDlgItem(dlg, IDC_DEEPTOP), st->params.decrackle ? TRUE : FALSE);
     CheckDlgButton(dlg, IDC_DELTA, st->params.delta ? BST_CHECKED : BST_UNCHECKED);
 }
 
@@ -184,7 +193,8 @@ void create_tooltips(HWND dlg) {
         for (int k = 0; k < 3; ++k) add_tooltip(tips, dlg, row[k], k_sliders[i].help);
     }
     add_tooltip(tips, dlg, IDC_BYPASS, k_bypass_help);
-    add_tooltip(tips, dlg, IDC_CAUTIOUS, k_cautious_help);
+    add_tooltip(tips, dlg, IDC_DECRACKLE, k_decrackle_help);
+    add_tooltip(tips, dlg, IDC_DEEPTOP, k_deeptop_help);
     add_tooltip(tips, dlg, IDC_DELTA, k_delta_help);
 }
 
@@ -235,9 +245,17 @@ INT_PTR CALLBACK dialog_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
                 return TRUE;
             }
             break;
-        case IDC_CAUTIOUS:
+        case IDC_DECRACKLE:
             if (HIWORD(wp) == BN_CLICKED) {
-                st->params.cautious = (IsDlgButtonChecked(dlg, IDC_CAUTIOUS) == BST_CHECKED);
+                st->params.decrackle = (IsDlgButtonChecked(dlg, IDC_DECRACKLE) == BST_CHECKED);
+                EnableWindow(GetDlgItem(dlg, IDC_DEEPTOP), st->params.decrackle ? TRUE : FALSE);
+                push_preset(st);
+                return TRUE;
+            }
+            break;
+        case IDC_DEEPTOP:
+            if (HIWORD(wp) == BN_CLICKED) {
+                st->params.deepTop = (IsDlgButtonChecked(dlg, IDC_DEEPTOP) == BST_CHECKED);
                 push_preset(st);
                 return TRUE;
             }

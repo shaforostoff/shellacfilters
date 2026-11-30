@@ -744,7 +744,7 @@ void testRetune() {
     }
 }
 
-//! Extra cautious is the AR repair alone: the same output, bit for bit, as
+//! Decrackle off is the AR repair alone: the same output, bit for bit, as
 //! every later stage turned off by hand, and the same latency. It cannot go in
 //! live, because it changes the latency.
 void allStagesOff(Config & c) {
@@ -752,8 +752,8 @@ void allStagesOff(Config & c) {
     c.flank = 0; c.crackleFloor = 0; c.carpet = 0; c.carpetFano = 0; c.pop = 0;
 }
 
-void testCautious() {
-    printf("extra cautious\n");
+void testDecrackleOff() {
+    printf("decrackle off\n");
     const double sr = 44100.0;
     const size_t N = (size_t)(3.0 * sr);
     const std::vector<double> dirty = clickedTone(N, sr, 29u);
@@ -761,47 +761,108 @@ void testCautious() {
     Params p = Params::defaults();
     const std::vector<double> full = runChannel(dirty, p, sr);
     const std::vector<double> manual = runChannel(dirty, p, sr, allStagesOff);
-    p.cautious = true;
-    const std::vector<double> cautious = runChannel(dirty, p, sr);
+    p.decrackle = false;
+    const std::vector<double> repairOnly = runChannel(dirty, p, sr);
 
     double worst = 0.0, removed = 0.0;
     for (size_t i = 0; i < N; ++i) {
-        worst = fmax(worst, fabs(cautious[i] - manual[i]));
-        removed += (dirty[i] - cautious[i]) * (dirty[i] - cautious[i]);
+        worst = fmax(worst, fabs(repairOnly[i] - manual[i]));
+        removed += (dirty[i] - repairOnly[i]) * (dirty[i] - repairOnly[i]);
     }
     printf("  worst difference from the stages off by hand %.3g\n", worst);
     if (worst != 0.0) {
-        printf("  FAIL  cautious is not the AR repair alone\n");
+        printf("  FAIL  decrackle off is not the AR repair alone\n");
         ++g_failures;
     }
     if (!(removed > 0.0)) {
-        printf("  FAIL  cautious repaired nothing\n");
+        printf("  FAIL  decrackle off repaired nothing\n");
         ++g_failures;
     }
 
     Config a, b, m;
     Params q = Params::defaults();
     a.compute(q, sr);
-    q.cautious = true;
+    q.decrackle = false;
     b.compute(q, sr);
     allStagesOff(m);
     m.compute(Params::defaults(), sr);
-    printf("  latency %d full, %d cautious\n", a.latency, b.latency);
+    printf("  latency %d full, %d decrackle off\n", a.latency, b.latency);
     if (b.latency != m.latency || !(b.latency < a.latency)) {
-        printf("  FAIL  cautious latency %d, stages off by hand %d\n", b.latency, m.latency);
+        printf("  FAIL  decrackle off latency %d, stages off by hand %d\n", b.latency, m.latency);
         ++g_failures;
     }
     if (q == Params::defaults()) {
-        printf("  FAIL  Params == does not see cautious\n");
+        printf("  FAIL  Params == does not see decrackle\n");
         ++g_failures;
     }
     Channel ch;
     ch.configure(a);
     if (b.structurallyEquals(a) || ch.retune(b)) {
-        printf("  FAIL  retune() took a switch to cautious\n");
+        printf("  FAIL  retune() took decrackle off\n");
         ++g_failures;
     }
     (void)full;
+}
+
+//! Deep top-band cleaning is the fine and micro stages' clip at twice their
+//! background, as up to 1.1.3, where the default is four times: the same
+//! output, bit for bit, as those two set to 2 by hand, and more taken from a
+//! carpet of crackle than at the default. Nothing it changes sizes anything,
+//! so it goes in live.
+void testDeepTop() {
+    printf("deep top-band cleaning\n");
+    const double sr = 44100.0;
+    const size_t N = (size_t)(4.0 * sr);
+    std::vector<double> x(N);
+    Rng rng(6161u);
+    for (size_t i = 0; i < N; ++i) x[i] = 0.004 * rng.centred();
+    for (size_t i = 500; i + 2 < N; i += 90 + (rng.next() % 120)) {
+        const double a = (rng.next() & 1u) ? 0.05 : -0.05;
+        x[i] += a; x[i + 1] -= 0.6 * a;
+    }
+
+    Params p = Params::defaults();
+    const std::vector<double> def = runChannel(x, p, sr);
+    const std::vector<double> manual =
+        runChannel(x, p, sr, [](Config & c) { c.fineAlpha = 2.0; c.microAlpha = 2.0; });
+    p.deepTop = true;
+    const std::vector<double> deep = runChannel(x, p, sr);
+
+    double worst = 0.0, eDef = 0.0, eDeep = 0.0;
+    for (size_t i = 0; i < N; ++i) {
+        worst = fmax(worst, fabs(deep[i] - manual[i]));
+        eDef += (x[i] - def[i]) * (x[i] - def[i]);
+        eDeep += (x[i] - deep[i]) * (x[i] - deep[i]);
+    }
+    printf("  worst difference from the clip set by hand %.3g; taken %.2f dB re the default\n",
+           worst, 10.0 * log10(eDeep / (eDef + 1e-300) + 1e-300));
+    if (worst != 0.0) {
+        printf("  FAIL  deep top-band cleaning is not the clip at 2\n");
+        ++g_failures;
+    }
+    if (!(eDeep > eDef)) {
+        printf("  FAIL  deep top-band cleaning takes no more than the default\n");
+        ++g_failures;
+    }
+
+    Config a, b;
+    a.compute(Params::defaults(), sr);
+    b.compute(p, sr);
+    if (a.fineAlpha != 4.0 || a.microAlpha != 4.0 || b.fineAlpha != 2.0 || b.microAlpha != 2.0) {
+        printf("  FAIL  clip %g / %g by default, %g / %g deep\n",
+               a.fineAlpha, a.microAlpha, b.fineAlpha, b.microAlpha);
+        ++g_failures;
+    }
+    if (p == Params::defaults()) {
+        printf("  FAIL  Params == does not see deepTop\n");
+        ++g_failures;
+    }
+    Channel ch;
+    ch.configure(a);
+    if (!b.structurallyEquals(a) || !ch.retune(b)) {
+        printf("  FAIL  retune() refused deep top-band cleaning\n");
+        ++g_failures;
+    }
 }
 
 //! The low keep puts back the low band of what small repairs took, and only
@@ -828,7 +889,7 @@ void testLowKeep() {
     x[big] += 0.95; x[big + 1] += 0.6; x[big + 2] += 0.25;
 
     Params p = Params::defaults();
-    p.cautious = true;
+    p.decrackle = false;
     const std::vector<double> on = runChannel(x, p, sr);
     const std::vector<double> off = runChannel(x, p, sr, [](Config & c) { c.lowKeep = 0; });
 
@@ -1011,7 +1072,12 @@ void testFineMask() {
     }
     std::vector<double> x(N);
     for (size_t i = 0; i < N; ++i) x[i] = noise[i] + music[i];
+    // At the clip of Deep top-band cleaning, twice the background: at the
+    // default four times the clip already leaves this band nearly alone
+    // (0.117 of it taken without the back-off), so the back-off has little
+    // to give back there.
     Params p = Params::defaults();
+    p.deepTop = true;
     const std::vector<double> yOn = runChannel(x, p, sr);
     const std::vector<double> yOff = runChannel(x, p, sr, [](Config & c) { c.fineMask = 0; });
     const auto share = [&](const std::vector<double> & y) {
@@ -1044,7 +1110,8 @@ int main() {
     testDelta();
     testEdges();
     testRetune();
-    testCautious();
+    testDecrackleOff();
+    testDeepTop();
     testLowKeep();
     testPopBusy();
     testFloorCap();

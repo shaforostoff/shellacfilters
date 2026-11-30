@@ -20,7 +20,8 @@
 
 #define IDC_DEFAULTS                2030
 #define IDC_DELTA                   2040
-#define IDC_CAUTIOUS                2050
+#define IDC_DECRACKLE               2050
+#define IDC_DEEPTOP                 2070
 #define IDC_BYPASS                  2060
 
 #endif // FOO_DSP_DECLICK_RESOURCE_H

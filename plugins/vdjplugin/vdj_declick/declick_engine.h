@@ -46,7 +46,7 @@ public:
 
     // -- parameters ----------------------------------------------------------
 
-    // Sensitivity, Model order and Extra cautious: the controls
+    // Sensitivity, Model order, Decrackle and Deep top-band cleaning: the controls
     // Params::restrictToControls() keeps. The ids are the ones they had when
     // there were seven sliders - 2..5 were Extent, Max repair, Depth and
     // Passes, 7 Dry/Wet - so positions VirtualDJ saved under them still land
@@ -54,15 +54,16 @@ public:
     // retired ids stay unused so that nothing saved under them lands on
     // another control.
     enum {
-        kSensitivity = 1, kOrder = 6, kCautious = 9
+        kSensitivity = 1, kOrder = 6, kDecrackle = 9, kDeepTop = 10
     };
 
     void declareParameters(IVdjPlugin8 & host) {
         host.DeclareParameterSlider(&m_a, kSensitivity, "Sensitivity", "Sensitv", kDefA);
         host.DeclareParameterSlider(&m_f, kOrder,       "Model order", "Order",  kDefF);
         // Last, so the sliders keep the ids their saved positions are filed
-        // under. See Params::cautious.
-        host.DeclareParameterSwitch(&m_cautious, kCautious, "Extra cautious", "Cautious", false);
+        // under. See Params::decrackle and Params::deepTop.
+        host.DeclareParameterSwitch(&m_decrackle, kDecrackle, "Decrackle", "Decrackl", true);
+        host.DeclareParameterSwitch(&m_deepTop, kDeepTop, "Deep top-band cleaning", "Deep top", false);
     }
 
     bool parameterString(int id, char * out, int size) const {
@@ -70,7 +71,8 @@ public:
         switch (id) {
             case kSensitivity: snprintf(out, size, "%.0f %%", pinParameter(m_a) * 100.0); return true;
             case kOrder:       snprintf(out, size, "%d", p.order);                        return true;
-            case kCautious:    snprintf(out, size, "%s", m_cautious ? "on" : "off");      return true;
+            case kDecrackle:   snprintf(out, size, "%s", m_decrackle ? "on" : "off");     return true;
+            case kDeepTop:     snprintf(out, size, "%s", m_deepTop ? "on" : "off");       return true;
             default: return false;
         }
     }
@@ -79,7 +81,7 @@ public:
     //! ports'.
     declick::Params params() const {
         const float s[declick::Params::kSliderCount] = { m_a, m_f };
-        return declick::Params::fromSliders(s, m_cautious != 0);
+        return declick::Params::fromSliders(s, m_decrackle != 0, m_deepTop != 0);
     }
 
     // -- pipeline ------------------------------------------------------------
@@ -215,7 +217,7 @@ private:
     // given, from whichever thread moved the control, so these are read once at
     // the top of each processing call and not again.
     float m_a = kDefA, m_f = kDefF;
-    int   m_cautious = 0;
+    int   m_decrackle = 1, m_deepTop = 0;
 
     //! Two pairs: the live one, which m_chan points at, and the warm start's.
     //! They change places when the warm start swaps a caught-up pair in.

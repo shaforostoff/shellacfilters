@@ -2022,13 +2022,14 @@ void Params::restrictToControls() {
     sanitize();
 }
 
-Params Params::fromSliders(const float s[kSliderCount], bool cautious) {
+Params Params::fromSliders(const float s[kSliderCount], bool decrackle, bool deepTop) {
     float v[kSliderCount];
     for (int i = 0; i < kSliderCount; ++i) v[i] = (s[i] > 0.0f) ? ((s[i] < 1.0f) ? s[i] : 1.0f) : 0.0f;   // NaN to 0
     Params p = defaults();
     p.sensitivity = v[0];
     p.order       = snapOrder(16 + 8 * (int)(v[1] * 30.999f));
-    p.cautious    = cautious;
+    p.decrackle   = decrackle;
+    p.deepTop     = deepTop;
     p.sanitize();
     return p;
 }
@@ -2060,7 +2061,7 @@ bool Params::operator==(const Params & o) const {
     return sensitivity == o.sensitivity && extent == o.extent
         && maxLengthMs == o.maxLengthMs && depth == o.depth && passes == o.passes
         && order == o.order && dryWet == o.dryWet && delta == o.delta
-        && cautious == o.cautious;
+        && decrackle == o.decrackle && deepTop == o.deepTop;
 }
 
 // ---------------------------------------------------------------------------
@@ -2110,9 +2111,9 @@ void Config::compute(const Params & pIn, double sampleRate) {
     delta  = p.delta;
     depth  = p.depth;
 
-    // Extra cautious: the AR repair alone. Off before anything below derives
+    // Decrackle off: the AR repair alone. Off before anything below derives
     // a latency, a delay or a buffer from these.
-    if (p.cautious) {
+    if (!p.decrackle) {
         shape        = 0;
         body         = 0;
         fine         = 0;
@@ -2123,6 +2124,12 @@ void Config::compute(const Params & pIn, double sampleRate) {
         pop          = 0;
         carpet       = 0;
         carpetFano   = 0;
+    }
+    // Deep top-band cleaning: the fine and micro stages' clip as up to 1.1.3.
+    // Neither sizes anything, so it retunes live.
+    if (p.deepTop) {
+        fineAlpha  = 2.0;
+        microAlpha = 2.0;
     }
 
     // Sensitivity 0..1 maps onto the trigger threshold, in robust sigmas.

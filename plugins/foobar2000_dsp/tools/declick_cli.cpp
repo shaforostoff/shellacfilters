@@ -36,7 +36,10 @@ void usage() {
         "  -d <0..1>    Repair depth: 0 = 45%% subtraction, 1 = full replacement (default)\n"
         "  -w <0..1>    Dry/wet (default 1)\n"
         "  --delta      Write what was removed instead of the repaired audio\n"
-        "  --cautious   Extra cautious: the AR repair alone, every later stage off\n"
+        "  --no-decrackle  Decrackle off: the AR repair alone, every later stage off\n"
+        "  --cautious   The same, by its old name (Extra cautious)\n"
+        "  --deep-top   Deep top-band cleaning: the fine and micro stages clip at\n"
+        "               2x their background, as up to 1.1.3, not 4x\n"
         "  --quiet\n"
         "  --no-avx2    Use the baseline kernels even where AVX2 or NEON is available\n"
         "  --no-neon    The same\n"
@@ -67,7 +70,8 @@ void usage() {
         "  --fine <0|1>       The fine stage, above fine-lo, under the body key (default 1)\n"
         "  --fine-lo <Hz>     Where the fine stage starts (default 4500)\n"
         "  --fine-hi <Hz>     ... and where it stops (default 20000)\n"
-        "  --fine-alpha <x>   Clip a bin to this many times its background (default 2)\n"
+        "  --fine-alpha <x>   Clip a bin to this many times its background (default 4,\n"
+        "                     2 with --deep-top; this wins over both)\n"
         "  --fine-q <0..1>    Quantile the background is taken at (default 0.2)\n"
         "  --fine-floor <0..1>  Deepest cut of a bin, as a gain (default 0.126)\n"
         "  --fine-mid <Hz>    Below this the cut backs off where the band repeats with\n"
@@ -85,7 +89,8 @@ void usage() {
         "  --micro <0|1>     The fine stage's clip again on its output, at a quarter\n"
         "                     of its frame, under its key and guard (default 1)\n"
         "  --micro-ms <x>     Its background, ms either side (default 6)\n"
-        "  --micro-alpha <x>  Clip a bin to this many times its background (default 2)\n"
+        "  --micro-alpha <x>  Clip a bin to this many times its background (default 4,\n"
+        "                     2 with --deep-top; this wins over both)\n"
         "  --micro-q <0..1>   Quantile the background is taken at (default 0.2)\n"
         "  --mid <0|1>        The fine stage's clip from mid-lo up to fine-lo, in\n"
         "                     frames holding a strong run, under its key (default 1)\n"
@@ -202,7 +207,7 @@ const ConfigFlag kConfigFlags[] = {
     INT("--fine",                  fine),
     DBL("--fine-lo",               fineLo),
     DBL("--fine-hi",               fineHi),
-    DBL("--fine-alpha",            fineAlpha),
+    DBL_LATE("--fine-alpha",       fineAlpha),   // after --deep-top
     DBL("--fine-q",                fineQ),
     DBL("--fine-floor",            fineFloor),
     DBL("--fine-mid",              fineMid),
@@ -216,7 +221,7 @@ const ConfigFlag kConfigFlags[] = {
     DBL("--fine-mask-q",           fineMaskQ),
     INT("--micro",                 micro),
     DBL("--micro-ms",              microMs),
-    DBL("--micro-alpha",           microAlpha),
+    DBL_LATE("--micro-alpha",      microAlpha),  // likewise
     DBL("--micro-q",               microQ),
     INT("--shape",                 shape),
     DBL("--shape-chi",             shapeChi),
@@ -319,7 +324,8 @@ int main(int argc, char ** argv) {
         const std::string a = argv[i];
         if (a == "--delta") { delta = true; continue; }
         if (a == "--quiet") { quiet = true; continue; }
-        if (a == "--cautious") { params.cautious = true; continue; }
+        if (a == "--no-decrackle" || a == "--cautious") { params.decrackle = false; continue; }
+        if (a == "--deep-top") { params.deepTop = true; continue; }
         if (a == "--no-avx2" || a == "--no-neon") { declick::allowWideKernels(false); continue; }
         if (a == "-h" || a == "--help") { usage(); return 0; }
         if (i + 1 >= argc) { fprintf(stderr, "missing value for %s\n", a.c_str()); return 2; }

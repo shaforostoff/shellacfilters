@@ -62,17 +62,26 @@ struct Params {
     //! repaired audio. For listening to what is being removed: it should be
     //! crackle and nothing else, and any music heard in it is collateral.
     bool  delta;
-    //! Extra cautious: the AR detect-and-interpolate repair and nothing else.
-    //! Every stage after it - the shape fit, the body, fine, micro and mid
-    //! stages, the flank repair and the crackle floor - takes something from
-    //! the spectrum or the waveform beside the flagged samples, and on some
-    //! records some of that is music. This turns all of them off (and the
-    //! carpet and Poisson keys, which only gate them), so what is removed is
-    //! the clicks the detector flags and the music is left as it is. More
-    //! crackle stays: the carpet under the clicks, and the bodies and ringing
-    //! of the clicks that are repaired. Config::compute() applies it. The low
-    //! keep (Config::lowKeep) stays on: it takes nothing, it puts back.
-    bool  cautious;
+    //! Decrackle. On, the default, every stage after the AR repair runs. Off
+    //! (the switch was "Extra cautious", inverted) leaves the AR
+    //! detect-and-interpolate repair and nothing else. Every stage after it -
+    //! the shape fit, the body, fine, micro and mid stages, the flank repair
+    //! and the crackle floor - takes something from the spectrum or the
+    //! waveform beside the flagged samples, and on some records some of that
+    //! is music. Off turns all of them off (and the carpet and Poisson keys,
+    //! which only gate them), so what is removed is the clicks the detector
+    //! flags and the music is left as it is. More crackle stays: the carpet
+    //! under the clicks, and the bodies and ringing of the clicks that are
+    //! repaired. Config::compute() applies it. The low keep (Config::lowKeep)
+    //! stays on: it takes nothing, it puts back.
+    bool  decrackle;
+    //! Deep top-band cleaning. Off, the default, the fine and micro stages
+    //! clip a bin to four times its background; on, to twice it, as up to
+    //! Declick 1.1.3: more of the crackle above 4.5 kHz goes, and more of the
+    //! air with it. The top band's back-off (Config::fineMask) is on either
+    //! way. Nothing to do with Decrackle off, where those stages are off.
+    //! Config::compute() applies it.
+    bool  deepTop;
 
     static Params defaults() {
         Params p;
@@ -104,7 +113,8 @@ struct Params {
         p.order       = 128;
         p.dryWet      = 1.0f;
         p.delta       = false;
-        p.cautious    = false;
+        p.decrackle   = true;
+        p.deepTop     = false;
         return p;
     }
     //! What a user can reach. Every stage added after the AR repair - body,
@@ -113,8 +123,8 @@ struct Params {
     //! tuned by ear with that repair at its defaults, so moving Extent, Max
     //! repair, Repair depth or Passes moves the ground all of them stand on,
     //! into combinations nobody has heard. The plug-ins therefore expose only
-    //! Sensitivity, Model order (64, 128 or 256), Extra cautious and, where
-    //! there is a place for it, delta. This puts every other field back to its
+    //! Sensitivity, Model order (64, 128 or 256), Decrackle, Deep top-band
+    //! cleaning and, where there is a place for it, delta. This puts every other field back to its
     //! default - Dry/Wet included, at 1: a declicker blended with its input
     //! gives the clicks back only 6 dB down at half wet, so there was no
     //! setting between bypass and full worth having - and Model order on the
@@ -126,13 +136,14 @@ struct Params {
 
     enum { kSliderCount = 2 };
     //! The plug-in formats' two sliders, each 0..1 and pinned there, in the
-    //! order Sensitivity, Model order, and the Extra cautious switch;
-    //! everything else is default.
+    //! order Sensitivity, Model order, and the Decrackle and Deep top-band
+    //! cleaning switches; everything else is default.
     //! Model order reads its slider the way the old 16 .. 256-in-eights one
     //! did and snaps that to 64, 128 or 256, so a position saved by an older
     //! build lands on the nearest of the three: 0 on 64, 0.4677 (the old
     //! default) and 0.5 on 128, 1 on 256.
-    static Params fromSliders(const float s[kSliderCount], bool cautious = false);
+    static Params fromSliders(const float s[kSliderCount], bool decrackle = true,
+                              bool deepTop = false);
     //! A Model order slider position that reads as snapOrder(order) both here
     //! and on the old 16 .. 256 slider: 0.2097, 0.4677 or 1. For writing a
     //! preset an older build can open as it sounds here.
@@ -296,13 +307,16 @@ struct Config {
     //! voice guard's 24 ms (below), fits inside the body stage's, so it adds no
     //! latency. It needs the body stage, and is off when that is.
     //! For the measurements and how fineAlpha was chosen by ear, see the
-    //! README, "The top band of dense crackle: the fine stage".
+    //! README, "The top band of dense crackle: the fine stage". It was 2 up
+    //! to Declick 1.1.3; after a report that Declick sounded dull, 4 was
+    //! heard as better and is the default, and Deep top-band cleaning
+    //! (Params::deepTop) puts 2 back - see "Music in the top band".
     int    fine         = 1;
     double fineLo       = 4500.0;
     //! Bins above this are not processed. Nothing in them can be heard, and at
     //! 96 kHz they would be two thirds of the stage's work.
     double fineHi       = 20000.0;
-    double fineAlpha    = 2.0;
+    double fineAlpha    = 4.0;       //!< 2 with Params::deepTop
     double fineQ        = 0.2;
     double fineFloor    = 0.125893;  //!< -18 dB
     int    fineM        = 16;        //!< frames either side; sizes buffers
@@ -359,7 +373,7 @@ struct Config {
     //! "Micro-clicks closer than the fine frame: the micro stage".
     int    micro        = 1;
     double microMs      = 6.0;
-    double microAlpha   = 2.0;
+    double microAlpha   = 4.0;       //!< 2 with Params::deepTop, as fineAlpha
     double microQ       = 0.2;
     int    microN       = 32;        //!< fineN / 4, from the sample rate alone
     int    microM       = 17;        //!< frames either side, from microMs and the rate
@@ -670,8 +684,8 @@ struct Config {
     //! dB between. The low band is a Hann-windowed sinc of 2 lowKeepHalf + 1
     //! taps, so the output differs from the input lowKeepHalf samples either
     //! side of a run, below lowKeepHz and by less than the repair alone did.
-    //! It sits between the repair and the body stage, is on in Extra cautious
-    //! too, and adds lowKeepLatency (whole blocks, ~23 ms at 44.1 kHz).
+    //! It sits between the repair and the body stage, is on with Decrackle
+    //! off too, and adds lowKeepLatency (whole blocks, ~23 ms at 44.1 kHz).
     int    lowKeep      = 1;
     double lowKeepHz    = 1200.0;
     double lowKeepP0    = 6.0;

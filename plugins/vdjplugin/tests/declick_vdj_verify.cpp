@@ -182,18 +182,21 @@ void testSliders() {
 
     // Sensitivity and Model order keep the ids they had among seven sliders,
     // so the positions VirtualDJ saved under them still land.
-    static const int ids[3] = { 1, 6, 9 };
-    check(cb.declared.size() == 3, "two sliders and a switch declared");
-    bool allSliders = cb.declared.size() == 3;
+    static const int ids[4] = { 1, 6, 9, 10 };
+    check(cb.declared.size() == 4, "two sliders and two switches declared");
+    bool allSliders = cb.declared.size() == 4;
     for (size_t i = 0; allSliders && i < cb.declared.size(); ++i) {
         const int type = (i < 2) ? VDJPARAM_SLIDER : VDJPARAM_SWITCH;
         if (cb.declared[i].type != type) allSliders = false;
         if (cb.declared[i].id != ids[i]) allSliders = false;
     }
-    check(allSliders, "sliders with ids 1 and 6, then Extra cautious at 9");
-    check(cb.declared.size() == 3 && cb.declared[2].def == 0.0f
-          && cb.declared[2].id == vdj::DeclickEngine::kCautious,
-          "Extra cautious opens switched off");
+    check(allSliders, "sliders with ids 1 and 6, then Decrackle at 9 and Deep top-band cleaning at 10");
+    check(cb.declared.size() == 4 && cb.declared[2].def == 1.0f
+          && cb.declared[2].id == vdj::DeclickEngine::kDecrackle,
+          "Decrackle opens switched on");
+    check(cb.declared.size() == 4 && cb.declared[3].def == 0.0f
+          && cb.declared[3].id == vdj::DeclickEngine::kDeepTop,
+          "Deep top-band cleaning opens switched off");
     check(engine.warmStart().enabled(), "the warm start is on, with no switch to turn it off");
 
     // The declared defaults are what VirtualDJ opens a fresh effect on, so they
@@ -210,7 +213,7 @@ void testSliders() {
            (double)got.maxLengthMs, (double)want.maxLengthMs);
 
     bool strings = true;
-    for (int k = 0; k < 3; ++k) {
+    for (int k = 0; k < 4; ++k) {
         char text[64] = { 0 };
         if (!engine.parameterString(ids[k], text, (int)sizeof(text))) strings = false;
         if (text[0] == 0) strings = false;
