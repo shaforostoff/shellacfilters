@@ -2744,6 +2744,21 @@ void Channel::configure(const Config & cfg) {
             m_fKeep.assign(slots, 0.0);
             m_fKeepAt.assign(slots, 0);
             m_fKeepMask = slots - 1;
+            m_fBo.assign(2 * slots, 1.0);
+        }
+        // The top band's back-off: a history entry per ~46 ms of fine hops,
+        // fineMaskWin seconds of them.
+        {
+            const double fH = (double)(cfg.fineN / 4 > 0 ? cfg.fineN / 4 : 1);
+            m_fmSegHops = (int)floor(0.046 * cfg.rate / fH + 0.5);
+            if (m_fmSegHops < 1) m_fmSegHops = 1;
+            const double segS = (double)m_fmSegHops * fH / cfg.rate;
+            m_fmR = (int)ceil(cfg.fineMaskWin / segS);
+            if (m_fmR < 1) m_fmR = 1;
+            m_fmMinHave = (int)ceil(1.0 / segS);
+            if (m_fmMinHave > m_fmR) m_fmMinHave = m_fmR;
+            m_fmRing.assign(2 * (size_t)m_fmR, 0.0);
+            m_fmTmp.assign((size_t)m_fmR, 0.0);
         }
 
         m_mNorm = hannTable(N, true, m_mH, &m_mWin[0]);
@@ -3036,6 +3051,7 @@ size_t Channel::heapBytes() const {
             + m_fSorted.capacity() + m_fQ.capacity()
             + m_fE.capacity() + m_dE.capacity() + m_fSeg.capacity()
             + m_fR.capacity() + m_fKeep.capacity() + m_fKeepAt.capacity()
+            + m_fBo.capacity() + m_fmRing.capacity() + m_fmTmp.capacity()
             + m_mWin.capacity() + m_mRe.capacity() + m_mIm.capacity()
             + m_mStRe.capacity() + m_mStIm.capacity()
             + m_mTwRe.capacity() + m_mTwIm.capacity() + m_mMag.capacity()
@@ -3227,6 +3243,11 @@ void Channel::resetPath() {
     std::fill(m_fR.begin(), m_fR.end(), 0.0);
     std::fill(m_fKeep.begin(), m_fKeep.end(), 0.0);
     std::fill(m_fKeepAt.begin(), m_fKeepAt.end(), (uint64_t)0);
+    std::fill(m_fBo.begin(), m_fBo.end(), 1.0);
+    std::fill(m_fmRing.begin(), m_fmRing.end(), 0.0);
+    m_fmPos = m_fmHave = m_fmN = 0;
+    m_fmAcc[0] = m_fmAcc[1] = 0.0;
+    m_fmFloor[0] = m_fmFloor[1] = 0.0;
     m_mNextHop = (uint64_t)m_mN;
     m_mHist = 0;
     m_mFrame = 0;
@@ -5833,6 +5854,18 @@ void Channel::fineHop(uint64_t start) {
         m_fKeep[(size_t)gpos & m_fKeepMask] = keep;
         m_fKeepAt[(size_t)gpos & m_fKeepMask] = gpos + 1;
     }
+    // The top band's back-off, below and above fineMid; see Config::fineMask.
+    double betaF[2] = { beta, beta };
+    if (m_cfg.fineMask) {
+        double bo[2];
+        fineMaskHop(qBefore, qAfter, nd, nb, bo);
+        const uint64_t gpos = (start - (uint64_t)D * (uint64_t)H) / (uint64_t)H;
+        const size_t at = 2 * ((size_t)gpos & m_fKeepMask);
+        m_fBo[at] = bo[0];
+        m_fBo[at + 1] = bo[1];
+        for (int k = 0; k < 2; ++k)
+            betaF[k] = (m_cfg.fineMask >= 2) ? beta * bo[k] : dmax(m_bBeta, m_c.key * bo[k]);
+    }
 
     const double alpha = m_cfg.fineAlpha, floorG = m_cfg.fineFloor;
     memset(re, 0, (size_t)M * sizeof(double));
@@ -5850,8 +5883,9 @@ void Channel::fineHop(uint64_t start) {
             g = 1.0 - (1.0 - kd) * (1.0 - g);
             cut = (1.0 - g) * beta * ((b < m_dYieldNb) ? yieldD : 1.0);
         } else {
-            if (b - nd < m_fNbLow) g = 1.0 - (1.0 - keep) * (1.0 - g);
-            cut = (1.0 - g) * beta;
+            const bool low = b - nd < m_fNbLow;
+            if (low) g = 1.0 - (1.0 - keep) * (1.0 - g);
+            cut = (1.0 - g) * betaF[low ? 0 : 1];
         }
         if (!(cut > 0.0)) continue;
         const int k = k0 + b;
@@ -5875,6 +5909,45 @@ void Channel::fineHop(uint64_t start) {
         r[(at + 1) & mask]  += v1;
         fr[at & mask]       += v0;
         fr[(at + 1) & mask] += v1;
+    }
+}
+
+//! The top band's back-off for the frame being cut, below and above fineMid:
+//! its background against the floor of that background's history, which this
+//! frame then joins. See Config::fineMask.
+void Channel::fineMaskHop(const double * qBefore, const double * qAfter, int nd, int nb, double * bo) {
+    double L[2] = { 0.0, 0.0 };
+    for (int b = nd; b < nb; ++b) {
+        const double h = dmax(qBefore[b], qAfter[b]);
+        L[(b - nd < m_fNbLow) ? 0 : 1] += h * h;
+    }
+    for (int k = 0; k < 2; ++k) {
+        bo[k] = 1.0;
+        if (m_fmHave < m_fmMinHave || !(m_fmFloor[k] > 0.0) || !(L[k] > 0.0)) continue;
+        const double d = 10.0 * log10(L[k] / m_fmFloor[k]);
+        const double span = m_cfg.fineMask1 - m_cfg.fineMask0;
+        double u = (span > 0.0) ? (d - m_cfg.fineMask0) / span : (d >= m_cfg.fineMask1 ? 1.0 : 0.0);
+        u = dmin(dmax(u, 0.0), 1.0);
+        bo[k] = 1.0 - u * (1.0 - m_cfg.fineMaskMin);
+    }
+    m_fmAcc[0] += L[0];
+    m_fmAcc[1] += L[1];
+    if (++m_fmN < m_fmSegHops) return;
+    const size_t R = (size_t)m_fmR;
+    for (int k = 0; k < 2; ++k) m_fmRing[(size_t)k * R + (size_t)m_fmPos] = m_fmAcc[k] / (double)m_fmN;
+    m_fmAcc[0] = m_fmAcc[1] = 0.0;
+    m_fmN = 0;
+    if (++m_fmPos >= m_fmR) m_fmPos = 0;
+    if (m_fmHave < m_fmR) ++m_fmHave;
+    const int n = m_fmHave;
+    int q = (int)floor(m_cfg.fineMaskQ * (double)(n - 1) + 0.5);
+    if (q < 0) q = 0;
+    if (q > n - 1) q = n - 1;
+    for (int k = 0; k < 2; ++k) {
+        double * t = &m_fmTmp[0];
+        for (int i = 0; i < n; ++i) t[i] = m_fmRing[(size_t)k * R + (size_t)i];
+        std::nth_element(t, t + q, t + n);
+        m_fmFloor[k] = t[q];
     }
 }
 
@@ -5934,6 +6007,7 @@ void Channel::microHop(uint64_t start) {
     const uint64_t from = start - (uint64_t)D * (uint64_t)H;
     // The guard: the fine frame whose centre is nearest this frame's.
     double keep = 1.0;
+    double betaM[2] = { beta, beta };     // the top band's back-off; see Config::fineMask
     if (m_mNbLow > 0) {
         const int fN = m_fN, fH = m_fH;
         const uint64_t centre = from + (uint64_t)(N / 2);
@@ -5941,6 +6015,12 @@ void Channel::microHop(uint64_t start) {
         const uint64_t cf = (centre - (uint64_t)(fN / 2) + (uint64_t)(fH / 2)) / (uint64_t)fH;
         if (m_fKeepAt[(size_t)cf & m_fKeepMask] != cf + 1) return;   // the fine stage did not cut it
         keep = m_fKeep[(size_t)cf & m_fKeepMask];
+        if (m_cfg.fineMask) {
+            const size_t at = 2 * ((size_t)cf & m_fKeepMask);
+            for (int k = 0; k < 2; ++k)
+                betaM[k] = (m_cfg.fineMask >= 2) ? beta * m_fBo[at + k]
+                                                 : dmax(m_bBeta, m_c.key * m_fBo[at + k]);
+        }
     }
     const size_t cs = (size_t)(c % (uint64_t)S) * nbs;
     const double * cmag = &m_mMag[cs];
@@ -5959,7 +6039,7 @@ void Channel::microHop(uint64_t start) {
         if (g > 1.0) g = 1.0;
         if (g < floorG) g = floorG;
         if (b < m_mNbLow) g = 1.0 - (1.0 - keep) * (1.0 - g);
-        const double cut = (1.0 - g) * beta;
+        const double cut = (1.0 - g) * betaM[b < m_mNbLow ? 0 : 1];
         if (!(cut > 0.0)) continue;
         const int k = m_mK0 + b;
         packBin(re, im, rev, M, k, cut * cxr[b], cut * cxi[b], twRe[k], twIm[k]);

@@ -2691,6 +2691,54 @@ it, a second or so in (two to three on the Air). See the VirtualDJ README's
 [warm start section](../vdjplugin/README.md#warm-start-declick). The VST and
 AU cannot read ahead and stay as they are.
 
+### Music in the top band: the back-off
+
+**The report.** Declick sounded dull on some tracks. Over 90 songs that also
+exist as a cleaner copy (the TangoTunes vinyl folders and the Todos flacs
+against their TangoTunes `.m4a`), whole-song band power in and out:
+
+* **It takes a lot up there.** From the shellac copies 3.5 dB at 7–10 kHz and
+  4.9 dB at 10–14 kHz on average, up to 7–8 dB; from the cleaner copies still
+  2.0 and 3.0 dB, up to 5–7 dB.
+* **The fine and micro stages take most of it,** 1.4 / 2.3 dB and 0.9 / 1.2 dB
+  of the shellac figure, and switching the carpet key off alone gives back
+  1.0 / 1.7 dB. The mid stage, the crackle floor and the shape fit take next to
+  nothing there.
+* **The floor is not it.** The fine floor from −18 to −6 dB changes the loss
+  by 0.05 dB at most: the cut is many shallow clips, not a few deep ones.
+* **Nor is the key's threshold.** The carpet key is open over 86 % of the
+  shellac copies and 49 % of the cleaner ones. Raising its ramp (150–200,
+  200–260) or turning the Poisson key off takes about as much less from the
+  crackly copies as from the cleaner ones: a trade, not a fix.
+
+**The stage** (`Config::fineMask`). Crackle stands at a steady level and
+music comes and goes, so where the band is loud most of what the clip takes is
+music, and the music masks the crackle anyway. For each cut frame the fine
+stage's band background (the sum of the louder of its two quantiles, which
+leaves the bursts out), below and above 8 kHz, is set against its floor: the
+20th percentile of that background over the last 20 s, kept per ~46 ms. From
+3 dB over the floor to 12 dB the key comes down to a quarter of itself, the
+body key's share too (`--fine-mask 2`; 1 backs off the carpet key's share
+only). The micro stage takes the back-off of the fine frame nearest. For its
+first second of history it does not back off, so a record's start is as it
+was. No latency, no CPU cost to measure.
+
+**What it gives back**, dB at 7–10 / 10–14 kHz, 90 songs:
+
+| | shellac copies | cleaner copies |
+|---|---|---|
+| 6–18 dB over the floor | 0.19 / 0.19 | 0.14 / 0.17 |
+| **3–12 dB (default)** | **0.35 / 0.43** | **0.23 / 0.30** |
+| 3–12 dB, songs where both copies' keys are open (35) | 0.43 / 0.48 | 0.46 / 0.60 |
+
+The averages are small because it acts only in loud, bright passages; on some
+Todos flacs it gives back 1–1.6 dB (D'Arienzo *Corrientes y Esmeralda* 7.2 →
+5.6 dB taken at 10–14 kHz), on their `.m4a` 0.2–0.6 dB. Heard on six songs
+(Troilo *Con toda la voz que tengo*, Laurenz *Orgullo criollo* and *La vida es
+una milonga*, Demare *Están sonando las ocho*, D'Arienzo *Corrientes y
+Esmeralda*, Fresedo *Corazón mío*), the stronger of the two ramps was chosen.
+Scripts: `research/stages/s40_finefloor.py`, `s41_carpet.py`, `s42_mask.py`.
+
 ---
 
 ## Dehum parameters
