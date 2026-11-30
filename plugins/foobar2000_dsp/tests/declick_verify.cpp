@@ -970,6 +970,69 @@ void testFloorCap() {
     if (!(nOn > 0.8 * nOff && nOn < 1.05 * nOff)) { printf("  FAIL  the cap changes what is taken from noise alone\n"); ++g_failures; }
 }
 
+//! The top band's back-off: a carpet of small clicks over a noise floor, and
+//! twice a loud band of noise at 5-11 kHz, as a cymbal is. Without the
+//! back-off the fine and micro stages clip that band's peaks as they clip the
+//! crackle; with it they take much less of it. In the quiet between, where
+//! the band stands at its floor, they take what they took.
+void testFineMask() {
+    printf("fine stage, the top band's back-off\n");
+    const double sr = 44100.0;
+    const size_t N = (size_t)(8.0 * sr);
+    std::vector<double> noise(N), music(N, 0.0);
+    Rng rng(5150u);
+    for (size_t i = 0; i < N; ++i) noise[i] = 0.004 * rng.centred();
+    for (size_t i = 500; i + 2 < N; i += 90 + (rng.next() % 120)) {
+        const double a = (rng.next() & 1u) ? 0.05 : -0.05;
+        noise[i] += a; noise[i + 1] -= 0.6 * a;
+    }
+    // White noise through a band-pass at 7.5 kHz, Q 1 (RBJ), then 2nd order
+    // again: the loud sections 3-5 s and 6.5-8 s, with 20 ms ramps.
+    {
+        const double w0 = 6.283185307 * 7500.0 / sr, al = sin(w0) / 2.0, a0 = 1.0 + al;
+        const double b0 = al / a0, b2 = -al / a0, a1 = -2.0 * cos(w0) / a0, a2 = (1.0 - al) / a0;
+        double x1 = 0, x2 = 0, y1 = 0, y2 = 0, u1 = 0, u2 = 0, v1 = 0, v2 = 0;
+        const double ramp = 0.020 * sr;
+        for (size_t i = 0; i < N; ++i) {
+            const double x = rng.centred();
+            const double y = b0 * x + b2 * x2 - a1 * y1 - a2 * y2;
+            x2 = x1; x1 = x; y2 = y1; y1 = y;
+            const double v = b0 * y + b2 * u2 - a1 * v1 - a2 * v2;
+            u2 = u1; u1 = y; v2 = v1; v1 = v;
+            const double t = (double)i;
+            static const double kLoud[2][2] = { { 3.0, 5.0 }, { 6.5, 8.0 } };
+            double env = 0.0;
+            for (int s = 0; s < 2; ++s) {
+                const double a = kLoud[s][0] * sr, b = kLoud[s][1] * sr;
+                if (t >= a && t < b) env = std::min(std::min((t - a) / ramp, (b - t) / ramp), 1.0);
+            }
+            music[i] = 0.06 * env * v;
+        }
+    }
+    std::vector<double> x(N);
+    for (size_t i = 0; i < N; ++i) x[i] = noise[i] + music[i];
+    Params p = Params::defaults();
+    const std::vector<double> yOn = runChannel(x, p, sr);
+    const std::vector<double> yOff = runChannel(x, p, sr, [](Config & c) { c.fineMask = 0; });
+    const auto share = [&](const std::vector<double> & y) {
+        double num = 0.0, den = 0.0;
+        for (size_t i = 0; i < N; ++i) { num += (x[i] - y[i]) * music[i]; den += music[i] * music[i]; }
+        return num / den;
+    };
+    const auto takenQuiet = [&](const std::vector<double> & y) {
+        double e = 0.0;
+        for (size_t i = (size_t)(5.3 * sr); i < (size_t)(6.2 * sr); ++i) e += (x[i] - y[i]) * (x[i] - y[i]);
+        return e;
+    };
+    const double mOn = share(yOn), mOff = share(yOff);
+    const double qOn = takenQuiet(yOn), qOff = takenQuiet(yOff);
+    printf("  share of the loud band taken: %.3f with the back-off, %.3f without\n", mOn, mOff);
+    printf("  taken in the quiet between: %.2f dB re without\n", 10.0 * log10(qOn / (qOff + 1e-300) + 1e-300));
+    if (!(mOff > 0.01)) { printf("  FAIL  the stages took nothing of the band without the back-off\n"); ++g_failures; }
+    if (!(mOn < 0.7 * mOff)) { printf("  FAIL  the back-off leaves the band's peaks clipped\n"); ++g_failures; }
+    if (!(qOn > 0.9 * qOff && qOn < 1.1 * qOff)) { printf("  FAIL  the back-off changes the quiet passages\n"); ++g_failures; }
+}
+
 } // anonymous namespace
 
 int main() {
@@ -985,6 +1048,7 @@ int main() {
     testLowKeep();
     testPopBusy();
     testFloorCap();
+    testFineMask();
 
     if (g_failures == 0) { printf("\nOK\n"); return 0; }
     printf("\n%d failure(s)\n", g_failures);

@@ -74,7 +74,15 @@ void usage() {
         "                     a voice's period (default 8000; fine-lo turns it off)\n"
         "  --fine-p0 <x>      Periodicity where it starts to back off (default 0.1)\n"
         "  --fine-p1 <x>      ... and where it has backed off entirely (default 0.3)\n"
-        "  --micro <0|1>      The fine stage's clip again on its output, at a quarter\n"
+        "  --fine-mask <0|1|2> Back the fine and micro stages off where their band stands\n"
+        "                     over its long-term floor: 1 the carpet key only, 2 the\n"
+        "                     whole key, 0 off (default 2)\n"
+        "  --fine-mask0 <dB>  Over the floor where the back-off starts (default 3)\n"
+        "  --fine-mask1 <dB>  ... and where it is full (default 12)\n"
+        "  --fine-mask-min <x> The key's strength at full back-off (default 0.25)\n"
+        "  --fine-mask-win <s> Seconds of history for the floor (default 20)\n"
+        "  --fine-mask-q <x>  Quantile of that history that is the floor (default 0.2)\n"
+        "  --micro <0|1>     The fine stage's clip again on its output, at a quarter\n"
         "                     of its frame, under its key and guard (default 1)\n"
         "  --micro-ms <x>     Its background, ms either side (default 6)\n"
         "  --micro-alpha <x>  Clip a bin to this many times its background (default 2)\n"
@@ -200,6 +208,12 @@ const ConfigFlag kConfigFlags[] = {
     DBL("--fine-mid",              fineMid),
     DBL("--fine-p0",               finePeriodic0),
     DBL("--fine-p1",               finePeriodic1),
+    INT("--fine-mask",             fineMask),
+    DBL("--fine-mask0",            fineMask0),
+    DBL("--fine-mask1",            fineMask1),
+    DBL("--fine-mask-min",         fineMaskMin),
+    DBL("--fine-mask-win",         fineMaskWin),
+    DBL("--fine-mask-q",           fineMaskQ),
     INT("--micro",                 micro),
     DBL("--micro-ms",              microMs),
     DBL("--micro-alpha",           microAlpha),

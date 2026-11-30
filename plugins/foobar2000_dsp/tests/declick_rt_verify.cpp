@@ -655,10 +655,10 @@ int main() {
             chan.push_back(std::unique_ptr<Channel>(new Channel()));
         }
         // Two Channel objects and nothing else. The constructor must not size a
-        // pipeline it is about to be told the real shape of. An object is ~5 kB:
+        // pipeline it is about to be told the real shape of. An object is ~7 kB:
         // the carpet key's two rings of kCarpetMax seconds and every stage's
         // vector handles; a pipeline would be hundreds.
-        requireUnder("constructing two Channels brings no buffers", 14u * 1024u);
+        requireUnder("constructing two Channels brings no buffers", 16u * 1024u);
 
         for (size_t c = 0; c < chan.size(); ++c) chan[c]->configure(cfg);
         pushChunks(chan, sig, 2 * R, sink);

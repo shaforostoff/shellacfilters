@@ -108,7 +108,8 @@ struct Params {
         return p;
     }
     //! What a user can reach. Every stage added after the AR repair - body,
-    //! flank, carpet key, crackle floor, micro and mid, the shape fit - was
+    //! flank, carpet key, crackle floor, micro and mid, the shape fit, the top
+    //! band's back-off - was
     //! tuned by ear with that repair at its defaults, so moving Extent, Max
     //! repair, Repair depth or Passes moves the ground all of them stand on,
     //! into combinations nobody has heard. The plug-ins therefore expose only
@@ -317,6 +318,29 @@ struct Config {
     double fineMid       = 8000.0;
     double finePeriodic0 = 0.1;
     double finePeriodic1 = 0.3;
+    //! The top band's back-off. Not user-facing; declick_cli sweeps it as
+    //! --fine-mask, --fine-mask0, --fine-mask1, --fine-mask-min,
+    //! --fine-mask-win and --fine-mask-q.
+    //! A record's crackle stands at a steady level; its music comes and goes.
+    //! Where the band is loud - cymbals, sibilants, bright strings - most of
+    //! what the clip takes is music, and the music masks the crackle anyway.
+    //! So for each cut frame the band's background (the sum over its bins of
+    //! the louder of the two quantiles the clip uses, which leaves the bursts
+    //! out) is set against its floor: the fineMaskQ quantile of that
+    //! background over the last fineMaskWin seconds, kept per ~46 ms. Below
+    //! and above fineMid each by itself. From fineMask0 dB over the floor to
+    //! fineMask1 the key's strength comes down to fineMaskMin of itself: at 1
+    //! only the carpet key's (the body key stands as it is), at 2 the whole
+    //! key. The micro stage takes the back-off of the fine frame nearest. For
+    //! its first second of history the band is not backed off. 0 turns it
+    //! off. For the measurements and the setting heard, see the README, "Music
+    //! in the top band: the back-off".
+    int    fineMask     = 2;
+    double fineMask0    = 3.0;       //!< dB over the floor
+    double fineMask1    = 12.0;      //!< dB over the floor
+    double fineMaskMin  = 0.25;      //!< the key's strength at full back-off
+    double fineMaskWin  = 20.0;      //!< seconds
+    double fineMaskQ    = 0.2;
 
     //! The micro stage. Not user-facing; declick_cli sweeps it as --micro,
     //! --micro-ms, --micro-alpha and --micro-q.
@@ -1359,6 +1383,17 @@ private:
     std::vector<double> m_fKeep;
     std::vector<uint64_t> m_fKeepAt;
     size_t m_fKeepMask = 0;
+    //! The top band's back-off; see Config::fineMask. The background's
+    //! history per band (m_fmR entries each, one per m_fmSegHops frames), its
+    //! floor, and each cut frame's back-off by band, kept as m_fKeep is.
+    std::vector<double> m_fmRing;    //!< 2 x m_fmR
+    std::vector<double> m_fmTmp;     //!< m_fmR, for the quantile
+    std::vector<double> m_fBo;       //!< 2 x (m_fKeepMask + 1)
+    int    m_fmR = 1, m_fmSegHops = 1, m_fmMinHave = 1;
+    int    m_fmPos = 0, m_fmHave = 0, m_fmN = 0;
+    double m_fmAcc[2] = { 0.0, 0.0 };
+    double m_fmFloor[2] = { 0.0, 0.0 };
+    void fineMaskHop(const double * qBefore, const double * qAfter, int nd, int nb, double * bo);
 
     //! The mid stage; see Config::mid. Its m_dNb bins come first in the fine
     //! stage's band, which then starts at bin m_fK0 - m_dNb: the per-bin rings
