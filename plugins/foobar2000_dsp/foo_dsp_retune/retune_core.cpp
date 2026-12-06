@@ -9,6 +9,12 @@
 #include <math.h>
 #include <string.h>
 
+#if defined(_M_X64) || defined(__x86_64__) || defined(__SSE2__) || \
+    (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+#include <emmintrin.h>
+#define RETUNE_SSE2 1
+#endif
+
 namespace retune {
 
 namespace {
@@ -65,6 +71,102 @@ const float * kernel() {
         return t;
     }();
     return table.data();
+}
+
+#ifdef RETUNE_SSE2
+//! The same table as neighbours side by side, {T[i], T[i + 1]} at 2i, so one
+//! 8-byte load fetches both ends of an interpolation; a {0, 0} pair at the end.
+const float * kernelPairs() {
+    static const std::vector<float> pairs = [] {
+        const float * T = kernel();
+        std::vector<float> p((size_t)(kTableLen + 1) * 2, 0.0f);
+        for (int i = 0; i < kTableLen; ++i) {
+            p[(size_t)i * 2]     = T[i];
+            p[(size_t)i * 2 + 1] = T[i + 1];
+        }
+        return p;
+    }();
+    return pairs.data();
+}
+
+inline void storeWeights(float * w, __m128 v) { _mm_storeu_ps(w, v); }
+inline void storeWeights(double * w, __m128 v) {
+    _mm_storeu_pd(w,     _mm_cvtps_pd(v));
+    _mm_storeu_pd(w + 2, _mm_cvtps_pd(_mm_movehl_ps(v, v)));
+}
+
+inline void mac2(float * o, const float * w, const float * p, int taps) {
+    __m128 a = _mm_setzero_ps();
+    for (int k = 0; k < taps; ++k) {
+        const __m128 x = _mm_castpd_ps(_mm_load_sd((const double *)(p + 2 * k)));
+        a = _mm_add_ps(a, _mm_mul_ps(_mm_set1_ps(w[k]), x));
+    }
+    _mm_storel_pi((__m64 *)o, a);
+}
+inline void mac2(double * o, const double * w, const double * p, int taps) {
+    __m128d a = _mm_setzero_pd();
+    for (int k = 0; k < taps; ++k)
+        a = _mm_add_pd(a, _mm_mul_pd(_mm_set1_pd(w[k]), _mm_loadu_pd(p + 2 * k)));
+    _mm_storeu_pd(o, a);
+}
+#endif
+
+//! One output's weights, w[k] for the tap at k - hw + 1 - frac input frames
+//! from the centre, already scaled by `fcut`. The SSE2 path does four at a
+//! time, so it writes up to three past `taps`; it does every sum in the same
+//! precision and order as the plain loop and gives the same bits.
+template <typename S>
+void kernelWeights(S * w, int taps, int hw, double frac, double scale, float fcut) {
+#ifdef RETUNE_SSE2
+    const float * const P = kernelPairs();
+    const __m128d absMask = _mm_castsi128_pd(_mm_set_epi32(0x7fffffff, -1, 0x7fffffff, -1));
+    const __m128d vfrac = _mm_set1_pd(frac), vscale = _mm_set1_pd(scale);
+    const __m128d four = _mm_set1_pd(4.0);
+    const __m128i last = _mm_set1_epi32(kTableLen - 1), end = _mm_set1_epi32(kTableLen);
+    const __m128 vcut = _mm_set1_ps(fcut);
+    __m128d k0 = _mm_set_pd((double)(2 - hw), (double)(1 - hw));
+    __m128d k1 = _mm_set_pd((double)(4 - hw), (double)(3 - hw));
+    for (int k = 0; k < taps; k += 4) {
+        const __m128d x0 = _mm_mul_pd(_mm_and_pd(_mm_sub_pd(k0, vfrac), absMask), vscale);
+        const __m128d x1 = _mm_mul_pd(_mm_and_pd(_mm_sub_pd(k1, vfrac), absMask), vscale);
+        const __m128i i0 = _mm_cvttpd_epi32(x0);
+        const __m128i i1 = _mm_cvttpd_epi32(x1);
+        const __m128 f = _mm_movelh_ps(_mm_cvtpd_ps(_mm_sub_pd(x0, _mm_cvtepi32_pd(i0))),
+                                       _mm_cvtpd_ps(_mm_sub_pd(x1, _mm_cvtepi32_pd(i1))));
+        // Past the table the {0, 0} pair at its end makes the weight 0, as
+        // the plain loop's bounds check does.
+        __m128i ii = _mm_unpacklo_epi64(i0, i1);
+        const __m128i over = _mm_cmpgt_epi32(ii, last);
+        ii = _mm_or_si128(_mm_andnot_si128(over, ii), _mm_and_si128(over, end));
+        const int j0 = _mm_cvtsi128_si32(ii);
+        const int j1 = _mm_cvtsi128_si32(_mm_shuffle_epi32(ii, 1));
+        const int j2 = _mm_cvtsi128_si32(_mm_shuffle_epi32(ii, 2));
+        const int j3 = _mm_cvtsi128_si32(_mm_shuffle_epi32(ii, 3));
+        const __m128 lo = _mm_loadh_pi(_mm_castpd_ps(_mm_load_sd((const double *)(P + 2 * j0))),
+                                       (const __m64 *)(P + 2 * j1));
+        const __m128 hi = _mm_loadh_pi(_mm_castpd_ps(_mm_load_sd((const double *)(P + 2 * j2))),
+                                       (const __m64 *)(P + 2 * j3));
+        const __m128 a = _mm_shuffle_ps(lo, hi, _MM_SHUFFLE(2, 0, 2, 0));
+        const __m128 b = _mm_shuffle_ps(lo, hi, _MM_SHUFFLE(3, 1, 3, 1));
+        const __m128 v = _mm_add_ps(a, _mm_mul_ps(f, _mm_sub_ps(b, a)));
+        storeWeights(w + k, _mm_mul_ps(v, vcut));
+        k0 = _mm_add_pd(k0, four);
+        k1 = _mm_add_pd(k1, four);
+    }
+#else
+    const float * const T = kernel();
+    for (int k = 0; k < taps; ++k) {
+        const double t = (double)(k - hw + 1) - frac;
+        const double x = (t < 0.0 ? -t : t) * scale;
+        const int i = (int)x;
+        float v = 0.0f;
+        if (i < kTableLen) {
+            const float f = (float)(x - (double)i);
+            v = T[i] + f * (T[i + 1] - T[i]);
+        }
+        w[k] = (S)(v * fcut);
+    }
+#endif
 }
 
 double clampRatio(double r) {
@@ -181,7 +283,10 @@ ResamplerT<S>::ResamplerT()
       m_rampLeft(0), m_rampE(1.0), m_rampMul(1.0), m_rampA(0.0), m_rampB(0.0), m_gainRef(0.0), m_ipos(0), m_frac(0.0), m_frames(0), m_dropped(0),
       m_hwMax(maxHalfWidth())
 {
-    kernel();   // build the table here rather than on the audio thread
+    kernel();   // build the tables here rather than on the audio thread
+#ifdef RETUNE_SSE2
+    kernelPairs();
+#endif
 }
 
 template <typename S>
@@ -190,7 +295,7 @@ void ResamplerT<S>::configure(unsigned channels, double sampleRate, double ratio
     m_rate = (sampleRate > 0.0) ? sampleRate : 44100.0;
     m_glide = 1.0 - exp(-1.0 / (kGlideSeconds * m_rate));
     m_target = clampRatio(ratio);
-    m_w.assign((size_t)(2 * m_hwMax + 2), S(0));
+    m_w.assign((size_t)(2 * m_hwMax + 4), S(0));   // + 4: kernelWeights rounds up
     m_buf.assign((size_t)(m_hwMax * 4 + 8192) * channels, S(0));
     reset(m_target);
 }
@@ -345,7 +450,6 @@ size_t ResamplerT<S>::run(size_t limitFrames, std::vector<S> & out) {
     }
     size_t capacity = (out.size() - start) / ch;
 
-    const float * const T = kernel();
     S * const w = m_w.data();
     size_t produced = 0;
 
@@ -371,32 +475,24 @@ size_t ResamplerT<S>::run(size_t limitFrames, std::vector<S> & out) {
             if (ip + (size_t)hw >= m_frames) break;
 
             const int taps = 2 * hw;
-            const double scale = cut * kL;
             // The level following the speed during a ramp folds into the
             // weights, so it costs nothing per channel.
             double gain = 1.0;
             if (m_gainRef > 0.0 && m_step < m_gainRef) gain = m_step / m_gainRef;
-            const float fcut = (float)(cut * gain);
-            for (int k = 0; k < taps; ++k) {
-                const double t = (double)(k - hw + 1) - frac;
-                const double x = (t < 0.0 ? -t : t) * scale;
-                const int i = (int)x;
-                float v = 0.0f;
-                if (i < kTableLen) {
-                    const float f = (float)(x - (double)i);
-                    v = T[i] + f * (T[i + 1] - T[i]);
-                }
-                w[k] = (S)(v * fcut);
-            }
+            kernelWeights(w, taps, hw, frac, cut * kL, (float)(cut * gain));
 
             const S * p = &m_buf[(ip - (size_t)hw + 1) * ch];
             if (ch == 2) {
+#ifdef RETUNE_SSE2
+                mac2(o, w, p, taps);    // both channels in one register, same sums
+#else
                 S a0 = 0, a1 = 0;
                 for (int k = 0; k < taps; ++k) {
                     a0 += w[k] * p[2 * k];
                     a1 += w[k] * p[2 * k + 1];
                 }
                 o[0] = a0; o[1] = a1;
+#endif
             } else if (ch == 1) {
                 S a = 0;
                 for (int k = 0; k < taps; ++k) a += w[k] * p[k];
