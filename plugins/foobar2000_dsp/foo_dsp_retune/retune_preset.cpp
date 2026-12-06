@@ -5,6 +5,8 @@
 #include "stdafx.h"
 #include "retune_preset.h"
 
+#include <mutex>
+
 using retune::Params;
 
 namespace retune_preset {
@@ -23,6 +25,7 @@ void make(const Params & params, dsp_preset & out) {
     builder << (t_uint32)version;
     builder << p.percent;
     builder << p.stopSeconds << p.startSeconds;
+    builder << (t_uint32)(p.fromTags ? 1 : 0);
     builder.finish(guid(), out);
 }
 
@@ -33,13 +36,18 @@ Params parse(const dsp_preset & in) {
             dsp_preset_parser parser(in);
             t_uint32 ver = 0;
             parser >> ver;
-            if (ver >= 1u && ver <= 3u) {
+            if (ver >= 1u && ver <= 4u) {
                 // Into a scratch copy, so a stream that runs out half way
                 // leaves the defaults rather than half a setting.
                 Params tmp = Params::defaults();
                 parser >> tmp.percent;
                 if (ver >= 2u) parser >> tmp.stopSeconds >> tmp.startSeconds;
                 if (ver == 2u) tmp.stopSeconds = Params::defaults().stopSeconds;
+                if (ver >= 4u) {
+                    t_uint32 fromTags = 0;
+                    parser >> fromTags;
+                    tmp.fromTags = fromTags != 0;
+                }
                 p = tmp;
             }
         } catch (...) {
@@ -82,6 +90,28 @@ void core_write(const Params & params, bool insertIfAbsent) {
 void core_remove() {
     dsp_config_manager::ptr api;
     if (dsp_config_manager::tryGet(api)) api->core_disable_dsp(guid());
+}
+
+float startPercent(const metadb_handle_ptr & track, bool fromTags) {
+    if (!fromTags || !track.is_valid()) return 0.0f;
+    metadb_info_container::ptr info;
+    if (!track->get_info_ref(info) || !info.is_valid()) return 0.0f;
+    return (float)retune::tagPercent(info->info().meta_get("RETUNE", 0));
+}
+
+namespace {
+std::mutex        g_lastLock;
+metadb_handle_ptr g_last;
+}
+
+metadb_handle_ptr lastTrack() {
+    std::lock_guard<std::mutex> lock(g_lastLock);
+    return g_last;
+}
+
+void setLastTrack(const metadb_handle_ptr & track) {
+    std::lock_guard<std::mutex> lock(g_lastLock);
+    g_last = track;
 }
 
 } // namespace retune_preset

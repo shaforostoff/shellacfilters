@@ -11,6 +11,8 @@
 #include "retune_core.h"
 #include "retune_transport.h"
 
+#include <uxtheme.h>
+
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -33,6 +35,12 @@ const int kIdButton = 100;
 const int kIdTransport = 101;
 const int kIdKeyDown = 102;
 const int kIdKeyUp = 103;
+const int kIdFromTags = 104;
+const wchar_t * const kFromTagsText = L"Retune based on tags";
+const wchar_t * const kFromTagsTip =
+    L"Each new track starts at the speed in its RETUNE tag, for example "
+    L"\"-3.95% to A=440 (key Ab to G)\". foo_rubato can fill the RETUNE "
+    L"field. Changes under 1 % are left alone.";
 
 bool g_classRegistered = false;
 
@@ -169,6 +177,32 @@ HWND Panel::create(HWND parent, const RECT & rc, int id, float percent) {
                                 0, 0, 0, 0, m_wnd, (HMENU)(INT_PTR)kIdKeyDown, thisModule(), NULL);
     m_keyUp   = CreateWindowExW(0, L"BUTTON", L"", WS_CHILD | WS_TABSTOP | BS_PUSHBUTTON,
                                 0, 0, 0, 0, m_wnd, (HMENU)(INT_PTR)kIdKeyUp, thisModule(), NULL);
+    if (m_host.panelOffersTags()) {
+        m_fromTags = CreateWindowExW(0, L"BUTTON", kFromTagsText,
+                                     WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_CHECKBOX, 0, 0, 0, 0,
+                                     m_wnd, (HMENU)(INT_PTR)kIdFromTags, thisModule(), NULL);
+        // Unthemed, so its text takes the panel's colour (WM_CTLCOLORSTATIC)
+        // in a dark layout too; a themed one draws it black regardless.
+        if (m_fromTags) SetWindowTheme(m_fromTags, L"", L"");
+        // Its tooltip; owned by the panel, so it goes when the panel does.
+        if (m_fromTags) {
+            m_tip = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, NULL,
+                                    WS_POPUP | TTS_NOPREFIX | TTS_ALWAYSTIP,
+                                    CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT,
+                                    m_wnd, NULL, thisModule(), NULL);
+            if (m_tip) {
+                TTTOOLINFOW ti = {};
+                ti.cbSize   = TTTOOLINFOW_V2_SIZE;
+                ti.uFlags   = TTF_IDISHWND | TTF_SUBCLASS;
+                ti.hwnd     = m_wnd;
+                ti.uId      = (UINT_PTR)m_fromTags;
+                ti.lpszText = const_cast<wchar_t*>(kFromTagsTip);
+                SendMessageW(m_tip, TTM_ADDTOOLW, 0, (LPARAM)&ti);
+                SendMessageW(m_tip, TTM_SETMAXTIPWIDTH, 0, scale(320));
+                SendMessageW(m_tip, TTM_SETDELAYTIME, TTDT_AUTOPOP, 20000);
+            }
+        }
+    }
     if (m_editPct)   SetWindowSubclass(m_editPct,   &Panel::editProc, 1, (DWORD_PTR)this);
     if (m_editCents) SetWindowSubclass(m_editCents, &Panel::editProc, 2, (DWORD_PTR)this);
     if (m_editPct)   SendMessageW(m_editPct,   EM_SETLIMITTEXT, 24, 0);
@@ -179,6 +213,7 @@ HWND Panel::create(HWND parent, const RECT & rc, int id, float percent) {
     layout();
     updateFields(true);
     refreshTransport();
+    refreshFromTags();
     return m_wnd;
 }
 
@@ -224,6 +259,13 @@ void Panel::refreshTransport() {
     EnableWindow(m_transport, editable() && m_engaged && retune_transport::available());
 }
 
+void Panel::refreshFromTags() {
+    if (m_fromTags == NULL) return;
+    const WPARAM want = m_host.panelFromTags() ? BST_CHECKED : BST_UNCHECKED;
+    if ((WPARAM)SendMessageW(m_fromTags, BM_GETCHECK, 0, 0) != want)
+        SendMessageW(m_fromTags, BM_SETCHECK, want, 0);
+}
+
 void Panel::setKeySteps(bool have, const retune::KeyStep & down, const retune::KeyStep & up) {
     wchar_t textDown[32] = L"", textUp[32] = L"";
     if (have) {
@@ -264,6 +306,7 @@ void Panel::refreshEditMode() {
     if (m_editPct)   EnableWindow(m_editPct, on);
     if (m_editCents) EnableWindow(m_editCents, on);
     if (m_button)    EnableWindow(m_button, on);
+    if (m_fromTags)  EnableWindow(m_fromTags, on);
     refreshKeyButtons();
     refreshTransport();
     if (m_wnd) InvalidateRect(m_wnd, NULL, TRUE);
@@ -334,12 +377,19 @@ void Panel::updateFields(bool force) {
 }
 
 void Panel::commitField(HWND edit) {
-    wchar_t text[64];
-    GetWindowTextW(edit, text, 64);
-    double v = 0.0;
-    if (parseValue(text, edit == m_editCents, v)) {
-        setValue(v, true);
-        flushPush();
+    // Only what was typed. A field nobody has typed in holds whatever it last
+    // showed, which goes stale while it has the focus - the arrow keys on the
+    // control, a new track's reset - and is rounded besides; committing that
+    // would put the old setting back.
+    if (SendMessageW(edit, EM_GETMODIFY, 0, 0)) {
+        SendMessageW(edit, EM_SETMODIFY, FALSE, 0);
+        wchar_t text[64];
+        GetWindowTextW(edit, text, 64);
+        double v = 0.0;
+        if (parseValue(text, edit == m_editCents, v)) {
+            setValue(v, true);
+            flushPush();
+        }
     }
     // Either way the field shows the setting as it now stands: clamped,
     // rounded, or put back if what was typed was not a number.
@@ -371,6 +421,13 @@ void Panel::theme() {
     if (m_transport) SendMessageW(m_transport, WM_SETFONT, (WPARAM)m_font, TRUE);
     if (m_keyDown)   SendMessageW(m_keyDown,   WM_SETFONT, (WPARAM)m_font, TRUE);
     if (m_keyUp)     SendMessageW(m_keyUp,     WM_SETFONT, (WPARAM)m_font, TRUE);
+    if (m_fromTags)  SendMessageW(m_fromTags,  WM_SETFONT, (WPARAM)m_font, TRUE);
+}
+
+// Moves a control without copying its old pixels to the new place; the
+// panel repaints everything after a layout anyway.
+static void place(HWND h, int x, int y, int w, int hgt) {
+    SetWindowPos(h, NULL, x, y, w, hgt, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS);
 }
 
 void Panel::layout() {
@@ -379,7 +436,7 @@ void Panel::layout() {
     GetClientRect(m_wnd, &client);
     const int W = client.right, H = client.bottom;
 
-    SIZE szPct, szCents, szUP, szUC, szBtn, szStop, szStart, szKD, szKU, szKMax;
+    SIZE szPct, szCents, szUP, szUC, szBtn, szStop, szStart, szKD, szKU, szKMax, szTags;
     int th = 14;
     {
         const HDC dc = GetDC(m_wnd);
@@ -397,6 +454,7 @@ void Panel::layout() {
         t[0] = 0; if (m_keyUp) GetWindowTextW(m_keyUp, t, 32);
         szKU = textSize(dc, t);
         szKMax = textSize(dc, L"G#m@435  +8.88%");
+        szTags = textSize(dc, kFromTagsText);
         TEXTMETRICW tm;
         if (GetTextMetricsW(dc, &tm)) th = tm.tmHeight;
         SelectObject(dc, old);
@@ -410,6 +468,8 @@ void Panel::layout() {
     const int btnW = m_engaged ? 0 : szBtn.cx + scale(20);
     const int btnH = boxH;
     const int tw = m_transport ? (szStop.cx > szStart.cx ? szStop.cx : szStart.cx) + scale(24) : 0;
+    // The checkbox: its box, a gap, the label.
+    const int chkW = m_fromTags ? scale(13) + scale(6) + szTags.cx + scale(2) : 0;
     // The key buttons sit in a row of their own under the two fields, the
     // slow-down left and the speed-up right, each at least half the fields'
     // width so the pair lines up with them.
@@ -421,7 +481,8 @@ void Panel::layout() {
     }
     const int keysW = m_haveKeys ? kdW + gap + kuW : 0;
     const int colW = keysW > blockW ? keysW : blockW;      // fields over keys
-    const int colH = boxH + (m_haveKeys ? gap + btnH : 0);
+    // The checkbox has the second line to itself where there are no keys.
+    const int colH = boxH + ((m_haveKeys || m_fromTags) ? gap + btnH : 0);
     m_thumbR = scale(7);
 
     // One row or stacked is decided on the widest key labels there can be
@@ -437,16 +498,23 @@ void Panel::layout() {
         if (2 * kMaxW + gap > colWMax) colWMax = 2 * kMaxW + gap;
     }
     if (colW > colWMax) colWMax = colW;
-    const int rowNeed = colWMax + (btnW ? btnW + sep : 0) + (tw ? tw + sep : 0) + sep + scale(60);
+    int rowNeed = colWMax + (btnW ? btnW + sep : 0) + (tw ? tw + sep : 0) + sep + scale(60);
+    // The checkbox goes on the second line, left of the keys.
+    if (chkW && colWMax + sep + chkW > rowNeed) rowNeed = colWMax + sep + chkW;
     const bool oneRow = (W - 2 * m >= rowNeed) || (H < colH + 2 * m_thumbR + 3 * m);
 
     int blockX, blockY, btnX = 0, btnY = 0, trackL, trackR, trackCy, tX, tY, kdX, kuX, kY;
+    int cX = 0, cY = 0;
     if (oneRow) {
         // [Stop]  slider  [Add to DSP chain]  [field] %  [field] cents
         //                                     [Gm -3.72%] [G#m +2.01%]
-        const int cy = H / 2;
+        // or, with the checkbox, everything but it on the fields' line:
+        // [Stop]  slider  [Add to DSP chain]  [field] %  [field] cents
+        // [x] Retune based on tags            [Gm -3.72%] [G#m +2.01%]
+        const int cy0 = H / 2;
         const int colX = W - m - colW;
-        const int colY = cy - colH / 2;
+        const int colY = cy0 - colH / 2;
+        const int cy = m_fromTags ? colY + boxH / 2 : cy0;
         blockX = W - m - blockW;
         blockY = colY;
         kY = colY + boxH + gap;
@@ -456,26 +524,34 @@ void Panel::layout() {
         btnY = cy - btnH / 2;
         tX = m;
         tY = btnY;
+        cX = m;
+        cY = kY;
         trackL = tw ? m + tw + sep : m;
         trackR = (btnW ? btnX : colX) - sep;
         trackCy = cy;
     } else {
-        blockX = m;
-        blockY = m;
         // [field] %  [field] cents      [Add to DSP chain] [Stop]
-        // [Gm -3.72%] [G#m +2.01%]
+        // [Gm -3.72%] [G#m +2.01%]        [x] Retune based on tags
         //                    slider
+        // kept together as one block, centred in the height there is.
+        const int blockH = colH + sep + 2 * m_thumbR;
+        int y0 = (H - blockH) / 2;
+        if (y0 < m) y0 = m;
+        blockX = m;
+        blockY = y0;
         tX = W - m - tw;
-        tY = m;
+        tY = y0;
         btnX = tX - (tw ? gap : 0) - btnW;
-        btnY = m;
-        kY = m + boxH + gap;
+        btnY = y0;
+        kY = y0 + boxH + gap;
         kdX = m;
         kuX = kdX + kdW + gap;
+        cX = W - m - chkW;
+        if (m_haveKeys && cX < kuX + kuW + sep) cX = kuX + kuW + sep;
+        cY = kY;
         trackL = m;
         trackR = W - m;
-        const int top = m + colH;
-        trackCy = top + (H - top) / 2;
+        trackCy = y0 + colH + sep + m_thumbR;
     }
 
     m_track.left   = trackL + m_thumbR;
@@ -494,22 +570,26 @@ void Panel::layout() {
 
     const int inX = scale(5), inY = (boxH - th) / 2;
     if (m_editPct)
-        MoveWindow(m_editPct, m_pctBox.left + inX, m_pctBox.top + inY,
-                   boxPctW - 2 * inX, th, TRUE);
+        place(m_editPct, m_pctBox.left + inX, m_pctBox.top + inY,
+                   boxPctW - 2 * inX, th);
     if (m_editCents)
-        MoveWindow(m_editCents, m_centsBox.left + inX, m_centsBox.top + inY,
-                   boxCentsW - 2 * inX, th, TRUE);
-    if (m_transport) MoveWindow(m_transport, tX, tY, tw, btnH, TRUE);
-    if (m_keyDown && kdW) MoveWindow(m_keyDown, kdX, kY, kdW, btnH, TRUE);
-    if (m_keyUp && kuW)   MoveWindow(m_keyUp, kuX, kY, kuW, btnH, TRUE);
+        place(m_editCents, m_centsBox.left + inX, m_centsBox.top + inY,
+                   boxCentsW - 2 * inX, th);
+    if (m_transport) place(m_transport, tX, tY, tw, btnH);
+    if (m_keyDown && kdW) place(m_keyDown, kdX, kY, kdW, btnH);
+    if (m_keyUp && kuW)   place(m_keyUp, kuX, kY, kuW, btnH);
+    if (m_fromTags)       place(m_fromTags, cX, cY, chkW, btnH);
     if (m_button) {
         if (btnW) {
-            MoveWindow(m_button, btnX, btnY, btnW, btnH, TRUE);
+            place(m_button, btnX, btnY, btnW, btnH);
             ShowWindow(m_button, SW_SHOWNA);
         } else {
             ShowWindow(m_button, SW_HIDE);
         }
     }
+    // Repaint the lot: a switch between one row and stacked moves every
+    // control, and leftovers of the old places stayed on screen otherwise.
+    RedrawWindow(m_wnd, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
 }
 
 int Panel::valueToX(double v) const {
@@ -683,7 +763,7 @@ LRESULT CALLBACK Panel::wndProc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
         SetWindowLongPtrW(wnd, GWLP_USERDATA, 0);
         self->m_wnd = NULL;
         self->m_editPct = self->m_editCents = self->m_button = NULL;
-        self->m_transport = self->m_keyDown = self->m_keyUp = NULL;
+        self->m_transport = self->m_keyDown = self->m_keyUp = self->m_fromTags = self->m_tip = NULL;
     }
     return r;
 }
@@ -735,6 +815,17 @@ LRESULT Panel::handle(UINT msg, WPARAM wp, LPARAM lp) {
                 setValue(LOWORD(wp) == kIdKeyUp ? m_keyUpPct : m_keyDownPct, true);
                 flushPush();
                 updateFields(true);
+            }
+            SetFocus(m_wnd);
+            return 0;
+        }
+        if (LOWORD(wp) == kIdFromTags && HIWORD(wp) == BN_CLICKED) {
+            if (editable()) {
+                flushPush();
+                m_host.panelSetFromTags(!m_host.panelFromTags());
+                refreshFromTags();
+                updateFields(true);
+                InvalidateRect(m_wnd, NULL, FALSE);
             }
             SetFocus(m_wnd);
             return 0;

@@ -656,7 +656,7 @@ int yearOfTag(const char * date) {
     return 0;
 }
 
-// Copied from foo_bpm (bpmcore key_era_p435): Biagi 1927-1948 and Troilo
+// Copied from foo_rubato (bpmcore key_era_p435): Biagi 1927-1948 and Troilo
 // 1938-1945, 281 dated sides. Troilo was on 440 by 1941, Biagi at 435 through
 // 1943, so the changeover is wide and its values are shrunk toward even odds.
 double eraP435(int year) {
@@ -673,7 +673,7 @@ double eraP435(int year) {
     }
 }
 
-// foo_bpm's suggest_retune, keeping only which A its first suggestion is for.
+// foo_rubato's suggest_retune, keeping only which A its first suggestion is for.
 bool eraA435(double tuningCents, int year) {
     const double p435 = eraP435(year);
     if (p435 <= 0.0) return false;
@@ -710,6 +710,40 @@ bool keySteps(int root, bool minor, double tuningCents, KeyStep & up, KeyStep & 
     down.root = mod12(root + kDown); down.minor = minor;
     up.a435 = down.a435 = a435;
     return up.percent <= kMaxPercent && down.percent >= kMinPercent;
+}
+
+bool parseRetuneTag(const char * text, double & percentOut) {
+    if (text == NULL) return false;
+    const unsigned char * p = (const unsigned char *)text;
+    while (*p == ' ' || *p == '\t') ++p;
+    double sign = 1.0;
+    if (*p == '+') ++p;
+    else if (*p == '-') { sign = -1.0; ++p; }
+    else if (p[0] == 0xE2 && p[1] == 0x88 && p[2] == 0x92) { sign = -1.0; p += 3; }  // U+2212
+    double v = 0.0, scale = 0.0;
+    int digits = 0;
+    for (;; ++p) {
+        if (*p >= '0' && *p <= '9') {
+            if (scale == 0.0) v = v * 10.0 + (*p - '0');
+            else { v += (*p - '0') * scale; scale *= 0.1; }
+            ++digits;
+        } else if ((*p == '.' || *p == ',') && scale == 0.0) {
+            scale = 0.1;
+        } else {
+            break;
+        }
+    }
+    while (*p == ' ') ++p;
+    if (digits == 0 || *p != '%') return false;
+    percentOut = sign * v;
+    return true;
+}
+
+double tagPercent(const char * retuneTag) {
+    double v = 0.0;
+    if (!parseRetuneTag(retuneTag, v)) return 0.0;
+    if (fabs(v) < kTagMinPercent || v < kMinPercent || v > kMaxPercent) return 0.0;
+    return v;
 }
 
 } // namespace retune

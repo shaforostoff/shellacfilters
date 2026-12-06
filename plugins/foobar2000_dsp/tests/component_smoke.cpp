@@ -264,6 +264,16 @@ DWORD WINAPI dialogProbe(LPVOID param) {
         const HWND editor = GetDlgItem(dlg, g_editorId);
         if (editor != NULL) {
             a->foundEditor = true;
+            // Where the editor has a text field, put the focus in it first, as
+            // the dialog itself may on being activated: a value set by other
+            // means must survive the field losing the focus to OK. SetFocus
+            // only works across threads with their input attached.
+            const HWND field = FindWindowExW(editor, NULL, L"Edit", NULL);
+            if (field != NULL
+                && AttachThreadInput(GetCurrentThreadId(), a->mainThread, TRUE)) {
+                SetFocus(field);
+                AttachThreadInput(GetCurrentThreadId(), a->mainThread, FALSE);
+            }
             // SendMessage rather than SetFocus: this runs on a different thread
             // from the dialog, where SetFocus does nothing, while SendMessage
             // marshals across and is handled on the dialog's own thread exactly

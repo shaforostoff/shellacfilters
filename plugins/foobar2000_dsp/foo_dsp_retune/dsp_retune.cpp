@@ -20,6 +20,12 @@
  *  straight away after a seek (a track started by hand), with the usual
  *  glide at a gapless join, where nothing may be dropped.
  *
+ *  With "Retune based on tags" on, a new track starts at its RETUNE tag's
+ *  speed instead of 0 % - the correction foo_rubato wrote, "-3.95% to A=440
+ *  (key Ab to G)" - unless that is under 1 % either way, when it plays as it
+ *  is. The first track after playback starts counts as new too; a DSP put in
+ *  the chain part way through a track (retune_preset::lastTrack) does not.
+ *
  *  A new setting arrives through apply_preset and glides in, so dragging the
  *  control in the main window bends the pitch the way a hand on the platter
  *  would rather than switching it.
@@ -72,6 +78,7 @@ class dsp_retune : public dsp_impl_base_t<dsp_v3> {
 public:
     dsp_retune(const dsp_preset & in) {
         m_pending = retune_preset::parse(in);
+        m_track = retune_preset::lastTrack();
         // Presses from before this instance existed are not its business.
         m_seen = retune_transport::seqOf(retune_transport::command());
         // Made for a start from a standstill: spin up from the first chunk.
@@ -127,22 +134,35 @@ public:
 
         if (retune_output::active()) { standAside(true); return true; }
 
-        // Another track than the last chunk's: it starts at 0 %.
+        // Another track than the last chunk's: it starts at 0 %, or at its
+        // RETUNE tag's speed.
         bool trackChanged = false;
         {
             const dsp_track_t track = get_cur_file();
-            if (track.is_valid()) {
-                trackChanged = m_track.is_valid() && track != m_track;
+            if (track.is_valid() && track != m_track) {
+                trackChanged = true;
                 m_track = track;
+                retune_preset::setLastTrack(track);
             }
+        }
+
+        // The tag is read outside the lock, from the library.
+        float start = 0.0f;
+        if (trackChanged) {
+            bool fromTags;
+            {
+                std::lock_guard<std::mutex> lock(m_lock);
+                fromTags = m_pending.fromTags;
+            }
+            start = retune_preset::startPercent(m_track, fromTags);
         }
 
         Params params;
         {
             std::lock_guard<std::mutex> lock(m_lock);
-            if (trackChanged) m_newTrack = true;
+            if (trackChanged) { m_newTrack = true; m_trackPercent = start; }
             params = m_pending;
-            if (m_newTrack) params.percent = 0.0f;
+            if (m_newTrack) params.percent = m_trackPercent;
         }
         m_setting = retune::ratioOfPercent(params.percent);
         // Nothing held yet - a seek has just been - so no glide is needed.
@@ -230,7 +250,7 @@ public:
         {
             std::lock_guard<std::mutex> lock(m_lock);
             params = m_pending;
-            if (m_newTrack) params.percent = 0.0f;
+            if (m_newTrack) params.percent = m_trackPercent;
         }
         m_setting = retune::ratioOfPercent(params.percent);
         if (resume) {
@@ -318,7 +338,8 @@ private:
 
     std::mutex m_lock;
     Params m_pending;   //!< written by apply_preset, read by on_chunk
-    bool   m_newTrack = false;  //!< at 0 % for a new track until the next preset
+    bool   m_newTrack = false;  //!< at m_trackPercent for a new track until the next preset
+    float  m_trackPercent = 0.0f;   //!< 0, or the RETUNE tag's speed
 
     dsp_track_t m_track;        //!< the last chunk's, to see another begin
 

@@ -25,6 +25,9 @@
  *  below and the nearest above it: "Gm -3.72%" and "G#m +2.01%", or
  *  "G#m@435 +0.85%" where the keys are at A=435 for the year.
  *
+ *  Where the host offers it, a "Retune based on tags" checkbox: each new
+ *  track starts at the speed in its RETUNE tag (see retune::tagPercent).
+ *
  *  Changes reach the host at most every 25 ms while a drag or a held key is
  *  under way, and at once when it ends.
  * ======================================== */
@@ -75,6 +78,12 @@ public:
     virtual void panelSetRampTimes(float stopSeconds, float startSeconds) {
         (void)stopSeconds; (void)startSeconds;
     }
+
+    //! Whether to offer "Retune based on tags", whether it is on, and the
+    //! user ticking or clearing it.
+    virtual bool panelOffersTags() { return false; }
+    virtual bool panelFromTags() { return false; }
+    virtual void panelSetFromTags(bool on) { (void)on; }
 };
 
 //! Parses what was typed into a field. `centsField` says what a bare number
@@ -100,6 +109,7 @@ public:
     void refreshEditMode();  //!< layout editing switched on or off
     void flushPush();        //!< anything held back by the throttle goes now
     void refreshTransport(); //!< the Stop / Start button's label and state
+    void refreshFromTags();  //!< the checkbox, from the host
 
     //! The two settings that put the playing track on a key, or none
     //! (`have` false) for a track without a key and TUNING.
@@ -138,6 +148,8 @@ private:
     HWND     m_button = NULL;
     HWND     m_transport = NULL;
     HWND     m_keyDown = NULL, m_keyUp = NULL;  //!< onto the key below / above
+    HWND     m_fromTags = NULL;                 //!< Retune based on tags
+    HWND     m_tip = NULL;                      //!< its tooltip
     bool     m_haveKeys = false;
     float    m_keyDownPct = 0.0f, m_keyUpPct = 0.0f;
     bool     m_listening = false;

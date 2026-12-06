@@ -13,14 +13,18 @@
  *  3. When Retune is not in the chain the control is drawn dimmed with a
  *     button that puts it there; a move made meanwhile is kept for that.
  *
- *  The playing track's KEY and TUNING, as foo_bpm writes them, become the
+ *  The playing track's KEY and TUNING, as foo_rubato writes them, become the
  *  two buttons onto the nearest key below and above (retune::keySteps). The
  *  key is read from KEY first, then the container's key slot (INITIALKEY, or
  *  INITIAL KEY - an mp3's TKEY). Both must be there; otherwise no buttons.
  *  The keys are at A=440, or at A=435 where the recording year (ORIGINALDATE
- *  first, then DATE) makes that the likelier, by foo_bpm's own era table.
+ *  first, then DATE) makes that the likelier, by foo_rubato's own era table.
  *
- *  Each new track starts at 0 %: the speed is put back when one begins.
+ *  Each new track starts at 0 %: the speed is put back when one begins. With
+ *  "Retune based on tags" ticked it starts at the speed in its RETUNE tag
+ *  instead, as foo_rubato writes it ("-3.95% to A=440 (key Ab to G)"), unless
+ *  that is under 1 % either way. Ticking it applies the playing track's tag
+ *  at once.
  * ======================================== */
 
 #include "stdafx.h"
@@ -57,7 +61,7 @@ bool key_steps_of(const metadb_handle_ptr & track, retune::KeyStep & down, retun
     double tuning = 0.0;
     if (!retune::parseTuning(fi.meta_get("TUNING", 0), tuning)) return false;
 
-    // The year says which A the keys are at, as foo_bpm decides it: the
+    // The year says which A the keys are at, as foo_rubato decides it: the
     // original date first, being when the side was cut, not reissued.
     int year = 0;
     static const char * const dateFields[] =
@@ -195,6 +199,20 @@ public:
 
     bool panelTransport() override { return true; }
 
+    bool panelOffersTags() override { return true; }
+    bool panelFromTags() override { return m_params.fromTags; }
+
+    //! On: the playing track goes to its tag's speed now, as a new one would.
+    //! Off: the speed stays where it is, and the next track starts at 0 %.
+    void panelSetFromTags(bool on) override {
+        m_params.percent = m_panel.percent();
+        m_params.fromTags = on;
+        if (on) m_params.percent = retune_preset::startPercent(now_playing(), true);
+        m_params.sanitize();
+        m_panel.setPercent(m_params.percent);
+        retune_preset::core_write(m_params, false);
+    }
+
     void panelRampTimes(float & stopSeconds, float & startSeconds) override {
         stopSeconds = m_params.stopSeconds;
         startSeconds = m_params.startSeconds;
@@ -219,6 +237,7 @@ public:
             m_panel.setPercent(p.percent);
         }
         m_panel.refreshEngaged();
+        m_panel.refreshFromTags();
     }
 
     //! A new track playing, its tags edited, or playback stopped (null).
@@ -314,11 +333,19 @@ static service_factory_single_t<retune_chain_watch> g_retune_chain_watch_factory
 class retune_key_watch : public play_callback_static {
 public:
     unsigned get_flags() override {
-        return flag_on_playback_new_track | flag_on_playback_stop | flag_on_playback_edited;
+        return flag_on_playback_starting | flag_on_playback_new_track | flag_on_playback_stop
+             | flag_on_playback_edited;
+    }
+
+    //! Playback started anew: its first track is a new one, even the last
+    //! track played again.
+    void on_playback_starting(play_control::t_track_command, bool) override {
+        retune_preset::setLastTrack(metadb_handle_ptr());
     }
 
     void on_playback_new_track(metadb_handle_ptr track) override {
-        reset_speed();
+        retune_preset::setLastTrack(track);
+        start_speed(track);
         tell(track);
     }
     void on_playback_edited(metadb_handle_ptr track) override { tell(track); }
@@ -328,7 +355,6 @@ public:
         if (reason != play_control::stop_reason_starting_another) tell(metadb_handle_ptr());
     }
 
-    void on_playback_starting(play_control::t_track_command, bool) override {}
     void on_playback_seek(double) override {}
     void on_playback_pause(bool) override {}
     void on_playback_dynamic_info(const file_info &) override {}
@@ -337,13 +363,17 @@ public:
     void on_volume_change(float) override {}
 
 private:
-    //! Each track starts at its own speed, 0 %: a setting made for the last
-    //! one's key is not this one's. Only the speed; the ramp times stay, and
-    //! a Retune out of the chain stays out.
-    static void reset_speed() {
+    //! Each track starts at its own speed - 0 %, or its RETUNE tag's with
+    //! Retune based on tags on: a setting made for the last one's key is not
+    //! this one's. The DSP has started it there already; this is the setting
+    //! catching up. Only the speed; the ramp times stay, and a Retune out of
+    //! the chain stays out.
+    static void start_speed(const metadb_handle_ptr & track) {
         Params p;
-        if (!retune_preset::core_read(p) || p.percent == 0.0f) return;
-        p.percent = 0.0f;
+        if (!retune_preset::core_read(p)) return;
+        const float want = retune_preset::startPercent(track, p.fromTags);
+        if (p.percent == want) return;
+        p.percent = want;
         retune_preset::core_write(p, false);
     }
 

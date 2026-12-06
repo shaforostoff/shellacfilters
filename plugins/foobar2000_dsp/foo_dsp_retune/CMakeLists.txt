@@ -34,3 +34,8 @@ fb2k_component(foo_dsp_retune "Retune"
     MAC_SOURCES
         retune_mac.mm
 )
+
+# SetWindowTheme, for the checkbox in the speed control.
+if(WIN32)
+    target_link_libraries(foo_dsp_retune PRIVATE uxtheme)
+endif()

@@ -89,12 +89,14 @@ struct Params {
     float percent;        //!< speed change, kMinPercent..kMaxPercent; 0 is off
     float stopSeconds;    //!< full speed to standstill, for the stop button
     float startSeconds;   //!< standstill to full speed
+    bool  fromTags;       //!< each new track starts at its RETUNE tag's speed
 
     static Params defaults() {
         Params p;
         p.percent = 0.0f;
         p.stopSeconds = 3.0f;
         p.startSeconds = 0.7f;
+        p.fromTags = false;
         return p;
     }
 
@@ -103,7 +105,7 @@ struct Params {
 
     bool operator==(const Params & o) const {
         return percent == o.percent && stopSeconds == o.stopSeconds
-            && startSeconds == o.startSeconds;
+            && startSeconds == o.startSeconds && fromTags == o.fromTags;
     }
     bool operator!=(const Params & o) const { return !(*this == o); }
 };
@@ -275,7 +277,7 @@ bool cancelPoint(const PositionLog & log, double rate, double fed, double latenc
 // ---------------------------------------------------------------------------
 // Onto a key
 //
-// A track tagged by foo_bpm carries its key (KEY, or the container's key slot)
+// A track tagged by foo_rubato carries its key (KEY, or the container's key slot)
 // and TUNING, the cents from A=440 its pitches sit at. Dm at -34 cents is a
 // D minor 34 cents flat; +34 cents of speed puts it on Dm, -66 cents on C#m.
 // Those two are the nearest keys either way, one a speed-up and one a
@@ -293,7 +295,7 @@ bool parseKey(const char * utf8, int & root, bool & minor);
 //! False for anything else or past ±1200 cents.
 bool parseTuning(const char * utf8, double & centsOut);
 
-//! The name a key is written as here, the spelling foo_bpm uses: Db, Eb, F#,
+//! The name a key is written as here, the spelling foo_rubato uses: Db, Eb, F#,
 //! Ab, Bb majors; C#m, Ebm, F#m, G#m, Bbm minors.
 const char * keyName(int root, bool minor);
 
@@ -310,17 +312,17 @@ struct KeyStep {
 double a435Cents();
 
 //! The year in a date tag, or 0: the first four digits in a row from 1800 to
-//! 2099, so "1941", "1941-03-12" and "12/03/1941" all give 1941 (foo_bpm's
+//! 2099, so "1941", "1941-03-12" and "12/03/1941" all give 1941 (foo_rubato's
 //! rule).
 int yearOfTag(const char * utf8);
 
-//! foo_bpm's share of tango sides still cut at A=435 in `year`, from
+//! foo_rubato's share of tango sides still cut at A=435 in `year`, from
 //! TangoTunes' hand-set transfer pitches: 0.75 before 1939, falling through
 //! the 1939-1944 changeover, 0 from 1945. -1 for an unknown year or 1976 on.
 double eraP435(int year);
 
 //! Which A a transfer measured `tuningCents` from A=440 was most likely cut
-//! at, as foo_bpm ranks it: the nearest correction, with the year's odds
+//! at, as foo_rubato ranks it: the nearest correction, with the year's odds
 //! worth up to 45 cents of distance. True for A=435. False - A=440 - for an
 //! unknown year, 1945 on, or no A=435 correction within 60 cents.
 bool eraA435(double tuningCents, int year);
@@ -332,6 +334,26 @@ bool eraA435(double tuningCents, int year);
 //! the control's range, which only a TUNING far outside ±50 cents could make.
 bool keySteps(int root, bool minor, double tuningCents, KeyStep & up, KeyStep & down,
               bool a435 = false);
+
+// ---------------------------------------------------------------------------
+// Retune based on tags
+//
+// foo_rubato writes the correction the user picked as RETUNE: "-1.72% to A=440",
+// or "-3.95% to A=440 (key Ab to G)" where it moves the track into the next
+// key. With "Retune based on tags" on, each new track starts at that speed.
+// ---------------------------------------------------------------------------
+
+//! Corrections smaller than this are left alone: the track plays as it is.
+const double kTagMinPercent = 1.0;
+
+//! The speed at the head of a RETUNE tag: a signed number (a comma working as
+//! the point, U+2212 as a minus) and a % sign, whatever follows. False for
+//! anything else.
+bool parseRetuneTag(const char * utf8, double & percentOut);
+
+//! The speed a track starts at from its RETUNE tag: the tag's, or 0 where
+//! there is none, it is under kTagMinPercent either way, or out of range.
+double tagPercent(const char * retuneTag);
 
 } // namespace retune
 

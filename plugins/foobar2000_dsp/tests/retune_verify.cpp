@@ -222,9 +222,9 @@ int main() {
         check(std::string(retune::keyName(8, true)) == "G#m" &&
               std::string(retune::keyName(1, false)) == "Db" &&
               std::string(retune::keyName(-1, true)) == "Bm",
-              "key names spelt as foo_bpm spells them");
+              "key names spelt as foo_rubato spells them");
 
-        // Which A the keys are at, by foo_bpm's era table.
+        // Which A the keys are at, by foo_rubato's era table.
         check(retune::yearOfTag("1941") == 1941 && retune::yearOfTag("1941-03-12") == 1941 &&
               retune::yearOfTag("12/03/1941") == 1941 && retune::yearOfTag("") == 0 &&
               retune::yearOfTag(nullptr) == 0 && retune::yearOfTag("0123") == 0,
@@ -233,7 +233,7 @@ int main() {
               retune::eraP435(1938) == 0.75 && retune::eraP435(1941) == 0.5 &&
               retune::eraP435(1950) == 0.0 && retune::eraP435(1976) == -1.0 &&
               retune::eraP435(0) == -1.0,
-              "A=435 is -19.79 c; foo_bpm's shares by year");
+              "A=435 is -19.79 c; foo_rubato's shares by year");
         check(retune::eraA435(-34.4, 1940) && !retune::eraA435(-34.4, 1971) &&
               !retune::eraA435(-34.4, 0) && retune::eraA435(-20.0, 1943) &&
               !retune::eraA435(0.0, 1943) && retune::eraA435(-5.0, 1935) &&
@@ -244,6 +244,24 @@ int main() {
               fabs(up.cents - (-19.7857 + 34.4)) < 1e-3 &&
               fabs(down.cents - (-119.7857 + 34.4)) < 1e-3,
               "G#m at -34.4 c onto A=435: G#m +14.6 c (+0.85 %), Gm -85.4 c (-4.81 %)");
+
+        // RETUNE as foo_rubato writes it.
+        double v = 0.0;
+        bool tagOk = retune::parseRetuneTag("-3.95% to A=440 (key Ab to G)", v) && fabs(v + 3.95) < 1e-12;
+        tagOk = tagOk && retune::parseRetuneTag("+1.15% to A=440", v) && fabs(v - 1.15) < 1e-12;
+        tagOk = tagOk && retune::parseRetuneTag(" 2,5 %", v) && fabs(v - 2.5) < 1e-12;
+        tagOk = tagOk && retune::parseRetuneTag("\xE2\x88\x92" "1.20% to A=435", v) && fabs(v + 1.2) < 1e-12;
+        tagOk = tagOk && !retune::parseRetuneTag("", v) && !retune::parseRetuneTag(nullptr, v) &&
+             !retune::parseRetuneTag("to A=440", v) && !retune::parseRetuneTag("-3.95", v) &&
+             !retune::parseRetuneTag("-%", v);
+        check(tagOk, "RETUNE: the speed at its head; junk refused");
+        check(fabs(retune::tagPercent("-3.95% to A=440 (key Ab to G)") + 3.95) < 1e-12 &&
+              retune::tagPercent("+1.00% to A=440") == 1.0 &&
+              retune::tagPercent("-0.99% to A=440") == 0.0 &&
+              retune::tagPercent("+0.00% to A=435") == 0.0 &&
+              retune::tagPercent("+25.00% to A=440") == 0.0 &&
+              retune::tagPercent(nullptr) == 0.0,
+              "a track starts at its RETUNE from 1 % either way; under that, or none, at 0 %");
     }
 
     // 2 ------------------------------------------------------------------
