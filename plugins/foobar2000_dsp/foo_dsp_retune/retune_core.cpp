@@ -9,10 +9,21 @@
 #include <math.h>
 #include <string.h>
 
+// No multiply-add is fused anywhere in here, so a build gives the same bits on
+// every architecture: clang fuses them on AArch64 unless told not to. The sums
+// the output rests on are also written a statement apart, for compilers that
+// do not know the pragma.
+#if defined(__clang__)
+#pragma STDC FP_CONTRACT OFF
+#endif
+
 #if defined(_M_X64) || defined(__x86_64__) || defined(__SSE2__) || \
     (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
 #include <emmintrin.h>
 #define RETUNE_SSE2 1
+#elif defined(__aarch64__) || defined(_M_ARM64)
+#include <arm_neon.h>
+#define RETUNE_NEON 1
 #endif
 
 namespace retune {
@@ -73,13 +84,16 @@ const float * kernel() {
     return table.data();
 }
 
-#ifdef RETUNE_SSE2
+#if defined(RETUNE_SSE2) || defined(RETUNE_NEON)
 //! The same table as neighbours side by side, {T[i], T[i + 1]} at 2i, so one
-//! 8-byte load fetches both ends of an interpolation; a {0, 0} pair at the end.
+//! 8-byte load fetches both ends of an interpolation; then {0, 0} pairs, kL of
+//! them, past the end. A tap's x is under hw * cut * kL, and hw = ceil(kZeros /
+//! cut) is under kZeros / cut + 1, so its index is under kTableLen + kL: the
+//! NEON path reads zeros there without a bounds check.
 const float * kernelPairs() {
     static const std::vector<float> pairs = [] {
         const float * T = kernel();
-        std::vector<float> p((size_t)(kTableLen + 1) * 2, 0.0f);
+        std::vector<float> p((size_t)(kTableLen + kL + 1) * 2, 0.0f);
         for (int i = 0; i < kTableLen; ++i) {
             p[(size_t)i * 2]     = T[i];
             p[(size_t)i * 2 + 1] = T[i + 1];
@@ -88,7 +102,9 @@ const float * kernelPairs() {
     }();
     return pairs.data();
 }
+#endif
 
+#ifdef RETUNE_SSE2
 inline void storeWeights(float * w, __m128 v) { _mm_storeu_ps(w, v); }
 inline void storeWeights(double * w, __m128 v) {
     _mm_storeu_pd(w,     _mm_cvtps_pd(v));
@@ -108,6 +124,14 @@ inline void mac2(double * o, const double * w, const double * p, int taps) {
     for (int k = 0; k < taps; ++k)
         a = _mm_add_pd(a, _mm_mul_pd(_mm_set1_pd(w[k]), _mm_loadu_pd(p + 2 * k)));
     _mm_storeu_pd(o, a);
+}
+#endif
+
+#ifdef RETUNE_NEON
+inline void storeWeightsNeon(float * w, float32x4_t v) { vst1q_f32(w, v); }
+inline void storeWeightsNeon(double * w, float32x4_t v) {
+    vst1q_f64(w,     vcvt_f64_f32(vget_low_f32(v)));
+    vst1q_f64(w + 2, vcvt_high_f64_f32(v));
 }
 #endif
 
@@ -153,6 +177,35 @@ void kernelWeights(S * w, int taps, int hw, double frac, double scale, float fcu
         k0 = _mm_add_pd(k0, four);
         k1 = _mm_add_pd(k1, four);
     }
+#elif defined(RETUNE_NEON)
+    // Four at a time, step for step the SSE2 path, so the same bits.
+    const float * const P = kernelPairs();
+    const float64x2_t vfrac = vdupq_n_f64(frac), vscale = vdupq_n_f64(scale);
+    const float64x2_t four = vdupq_n_f64(4.0);
+    const float32x4_t vcut = vdupq_n_f32(fcut);
+    const double k0i[2] = { (double)(1 - hw), (double)(2 - hw) };
+    const double k1i[2] = { (double)(3 - hw), (double)(4 - hw) };
+    float64x2_t k0 = vld1q_f64(k0i), k1 = vld1q_f64(k1i);
+    for (int k = 0; k < taps; k += 4) {
+        const float64x2_t x0 = vmulq_f64(vabsq_f64(vsubq_f64(k0, vfrac)), vscale);
+        const float64x2_t x1 = vmulq_f64(vabsq_f64(vsubq_f64(k1, vfrac)), vscale);
+        const int64x2_t i0 = vcvtq_s64_f64(x0);
+        const int64x2_t i1 = vcvtq_s64_f64(x1);
+        const float32x4_t f = vcombine_f32(vcvt_f32_f64(vsubq_f64(x0, vcvtq_f64_s64(i0))),
+                                           vcvt_f32_f64(vsubq_f64(x1, vcvtq_f64_s64(i1))));
+        // Past the table the {0, 0} pairs make the weight 0.
+        const float * const q0 = P + 2 * vgetq_lane_s64(i0, 0);
+        const float * const q1 = P + 2 * vgetq_lane_s64(i0, 1);
+        const float * const q2 = P + 2 * vgetq_lane_s64(i1, 0);
+        const float * const q3 = P + 2 * vgetq_lane_s64(i1, 1);
+        const float32x4_t lo = vcombine_f32(vld1_f32(q0), vld1_f32(q1));
+        const float32x4_t hi = vcombine_f32(vld1_f32(q2), vld1_f32(q3));
+        const float32x4_t a = vuzp1q_f32(lo, hi), b = vuzp2q_f32(lo, hi);
+        const float32x4_t v = vmulq_f32(vaddq_f32(a, vmulq_f32(f, vsubq_f32(b, a))), vcut);
+        storeWeightsNeon(w + k, v);
+        k0 = vaddq_f64(k0, four);
+        k1 = vaddq_f64(k1, four);
+    }
 #else
     const float * const T = kernel();
     for (int k = 0; k < taps; ++k) {
@@ -162,11 +215,87 @@ void kernelWeights(S * w, int taps, int hw, double frac, double scale, float fcu
         float v = 0.0f;
         if (i < kTableLen) {
             const float f = (float)(x - (double)i);
-            v = T[i] + f * (T[i + 1] - T[i]);
+            const float d = f * (T[i + 1] - T[i]);   // apart, so never fused
+            v = T[i] + d;
         }
         w[k] = (S)(v * fcut);
     }
 #endif
+}
+
+//! Outputs whose sums run side by side.
+const int kBatch = 4;
+
+#ifdef RETUNE_NEON
+//! Four stereo outputs' sums, each channel of each one its own serial chain of
+//! multiply then add, in tap order: the plain loop's sums, two outputs' left
+//! and right to a register. `taps` is even.
+inline void mac4x2(float * o[4], const float * const w[4], const float * const p[4], int taps) {
+    float32x4_t ab = vdupq_n_f32(0.0f), cd = ab;
+    for (int k = 0; k < taps; k += 2) {
+        // z0 = {w0[k], w1[k], w0[k+1], w1[k+1]}, z1 the same of w2 and w3.
+        const float32x4_t w02 = vcombine_f32(vld1_f32(w[0] + k), vld1_f32(w[2] + k));
+        const float32x4_t w13 = vcombine_f32(vld1_f32(w[1] + k), vld1_f32(w[3] + k));
+        const float32x4_t z0 = vzip1q_f32(w02, w13), z1 = vzip2q_f32(w02, w13);
+        const float32x4_t p0 = vld1q_f32(p[0] + 2 * k), p1 = vld1q_f32(p[1] + 2 * k);
+        const float32x4_t p2 = vld1q_f32(p[2] + 2 * k), p3 = vld1q_f32(p[3] + 2 * k);
+        const float32x4_t xab0 = vreinterpretq_f32_f64(vzip1q_f64(vreinterpretq_f64_f32(p0), vreinterpretq_f64_f32(p1)));
+        const float32x4_t xab1 = vreinterpretq_f32_f64(vzip2q_f64(vreinterpretq_f64_f32(p0), vreinterpretq_f64_f32(p1)));
+        const float32x4_t xcd0 = vreinterpretq_f32_f64(vzip1q_f64(vreinterpretq_f64_f32(p2), vreinterpretq_f64_f32(p3)));
+        const float32x4_t xcd1 = vreinterpretq_f32_f64(vzip2q_f64(vreinterpretq_f64_f32(p2), vreinterpretq_f64_f32(p3)));
+        const float32x4_t wab0 = vzip1q_f32(z0, z0), wab1 = vzip2q_f32(z0, z0);
+        const float32x4_t wcd0 = vzip1q_f32(z1, z1), wcd1 = vzip2q_f32(z1, z1);
+        ab = vaddq_f32(ab, vmulq_f32(wab0, xab0));
+        cd = vaddq_f32(cd, vmulq_f32(wcd0, xcd0));
+        ab = vaddq_f32(ab, vmulq_f32(wab1, xab1));
+        cd = vaddq_f32(cd, vmulq_f32(wcd1, xcd1));
+    }
+    vst1_f32(o[0], vget_low_f32(ab)); vst1_f32(o[1], vget_high_f32(ab));
+    vst1_f32(o[2], vget_low_f32(cd)); vst1_f32(o[3], vget_high_f32(cd));
+}
+inline void mac4x2(double * o[4], const double * const w[4], const double * const p[4], int taps) {
+    float64x2_t a = vdupq_n_f64(0.0), b = a, c = a, d = a;
+    for (int k = 0; k < taps; k += 2) {
+        const float64x2_t wa = vld1q_f64(w[0] + k), wb = vld1q_f64(w[1] + k);
+        const float64x2_t wc = vld1q_f64(w[2] + k), wd = vld1q_f64(w[3] + k);
+        a = vaddq_f64(a, vmulq_laneq_f64(vld1q_f64(p[0] + 2 * k), wa, 0));
+        b = vaddq_f64(b, vmulq_laneq_f64(vld1q_f64(p[1] + 2 * k), wb, 0));
+        c = vaddq_f64(c, vmulq_laneq_f64(vld1q_f64(p[2] + 2 * k), wc, 0));
+        d = vaddq_f64(d, vmulq_laneq_f64(vld1q_f64(p[3] + 2 * k), wd, 0));
+        a = vaddq_f64(a, vmulq_laneq_f64(vld1q_f64(p[0] + 2 * k + 2), wa, 1));
+        b = vaddq_f64(b, vmulq_laneq_f64(vld1q_f64(p[1] + 2 * k + 2), wb, 1));
+        c = vaddq_f64(c, vmulq_laneq_f64(vld1q_f64(p[2] + 2 * k + 2), wc, 1));
+        d = vaddq_f64(d, vmulq_laneq_f64(vld1q_f64(p[3] + 2 * k + 2), wd, 1));
+    }
+    vst1q_f64(o[0], a); vst1q_f64(o[1], b); vst1q_f64(o[2], c); vst1q_f64(o[3], d);
+}
+#endif
+
+//! One output's sum per channel, `taps` long.
+template <typename S>
+void macOne(S * o, const S * w, const S * p, unsigned ch, int taps) {
+    if (ch == 2) {
+#ifdef RETUNE_SSE2
+        mac2(o, w, p, taps);    // both channels in one register, same sums
+#else
+        S a0 = 0, a1 = 0;
+        for (int k = 0; k < taps; ++k) {
+            const S m0 = w[k] * p[2 * k], m1 = w[k] * p[2 * k + 1];
+            a0 += m0; a1 += m1;
+        }
+        o[0] = a0; o[1] = a1;
+#endif
+    } else if (ch == 1) {
+        S a = 0;
+        for (int k = 0; k < taps; ++k) { const S m = w[k] * p[k]; a += m; }
+        o[0] = a;
+    } else {
+        for (unsigned c = 0; c < ch; ++c) {
+            S a = 0;
+            for (int k = 0; k < taps; ++k) { const S m = w[k] * p[(size_t)k * ch + c]; a += m; }
+            o[c] = a;
+        }
+    }
 }
 
 double clampRatio(double r) {
@@ -284,7 +413,7 @@ ResamplerT<S>::ResamplerT()
       m_hwMax(maxHalfWidth())
 {
     kernel();   // build the tables here rather than on the audio thread
-#ifdef RETUNE_SSE2
+#if defined(RETUNE_SSE2) || defined(RETUNE_NEON)
     kernelPairs();
 #endif
 }
@@ -295,7 +424,7 @@ void ResamplerT<S>::configure(unsigned channels, double sampleRate, double ratio
     m_rate = (sampleRate > 0.0) ? sampleRate : 44100.0;
     m_glide = 1.0 - exp(-1.0 / (kGlideSeconds * m_rate));
     m_target = clampRatio(ratio);
-    m_w.assign((size_t)(2 * m_hwMax + 4), S(0));   // + 4: kernelWeights rounds up
+    m_w.assign((size_t)(2 * m_hwMax + 4) * kBatch, S(0));   // + 4: kernelWeights rounds up
     m_buf.assign((size_t)(m_hwMax * 4 + 8192) * channels, S(0));
     reset(m_target);
 }
@@ -450,82 +579,119 @@ size_t ResamplerT<S>::run(size_t limitFrames, std::vector<S> & out) {
     }
     size_t capacity = (out.size() - start) / ch;
 
-    S * const w = m_w.data();
+    // Up to kBatch outputs' weights are worked out first and their sums then
+    // run side by side. Each sum is one serial chain, tap by tap, so four at
+    // once keep the units busy where one would leave them waiting on the
+    // last add; every sum keeps its order and is never fused, so the bits are
+    // the same as one at a time and the same on every architecture.
+    const size_t wstride = m_w.size() / kBatch;
     size_t produced = 0;
 
     for (;;) {
-        if (stopped()) break;
-        const size_t ip = m_ipos;
-        if (ip >= limitFrames) break;
-        const double frac = m_frac;
+        const S * bp[kBatch];
+        size_t bo[kBatch];
+        int bt[kBatch];
+        int btaps = -1, nb = 0;
+        bool same = true, done = false;
 
-        if (produced == capacity) {
-            capacity = capacity * 2 + 1024;
-            out.resize(start + capacity * ch);
+        while (nb < kBatch) {
+            if (stopped()) { done = true; break; }
+            const size_t ip = m_ipos;
+            if (ip >= limitFrames) { done = true; break; }
+            const double frac = m_frac;
+
+            if (produced == capacity) {
+                capacity = capacity * 2 + 1024;
+                out.resize(start + capacity * ch);
+            }
+            const size_t oi = start + produced * ch;
+
+            if (frac == 0.0 && m_step == 1.0 && m_target == 1.0 && m_gainRef == 0.0) {
+                // Unity on a whole frame: the input, untouched.
+                if (ip >= m_frames) { done = true; break; }
+                memcpy(&out[oi], &m_buf[ip * ch], ch * sizeof(S));
+            } else {
+                const double cut = cutFor(m_step);
+                const int hw = halfWidthFor(cut);
+                if (ip + (size_t)hw >= m_frames) { done = true; break; }
+
+                const int taps = 2 * hw;
+                // The level following the speed during a ramp folds into the
+                // weights, so it costs nothing per channel.
+                double gain = 1.0;
+                if (m_gainRef > 0.0 && m_step < m_gainRef) gain = m_step / m_gainRef;
+                kernelWeights(&m_w[(size_t)nb * wstride], taps, hw, frac, cut * kL, (float)(cut * gain));
+                if (btaps < 0) btaps = taps; else if (taps != btaps) same = false;
+                bt[nb] = taps;
+                bp[nb] = &m_buf[(ip - (size_t)hw + 1) * ch];
+                bo[nb] = oi;
+                ++nb;
+            }
+
+            ++produced;
+            m_frac += m_step;
+            const double whole = floor(m_frac);
+            m_ipos += (size_t)whole;
+            m_frac -= whole;
+
+            if (m_rampLeft) {
+                if (--m_rampLeft == 0) {
+                    m_step = m_target;
+                    if (m_target > 0.0) m_gainRef = 0.0;   // up to speed: level is the music's again
+                } else {
+                    m_rampE *= m_rampMul;
+                    const double up = m_rampA * m_rampE;   // apart, so never fused
+                    m_step = up + m_rampB;
+                    if (m_step < 0.0) m_step = 0.0;
+                }
+            } else if (m_step != m_target) {
+                const double move = (m_target - m_step) * m_glide;   // never fused
+                m_step += move;
+                const double d = m_target - m_step;
+                if (d < 1e-9 && d > -1e-9) m_step = m_target;
+            }
         }
-        S * const o = &out[start + produced * ch];
 
-        if (frac == 0.0 && m_step == 1.0 && m_target == 1.0 && m_gainRef == 0.0) {
-            // Unity on a whole frame: the input, untouched.
-            if (ip >= m_frames) break;
-            memcpy(o, &m_buf[ip * ch], ch * sizeof(S));
-        } else {
-            const double cut = cutFor(m_step);
-            const int hw = halfWidthFor(cut);
-            if (ip + (size_t)hw >= m_frames) break;
-
-            const int taps = 2 * hw;
-            // The level following the speed during a ramp folds into the
-            // weights, so it costs nothing per channel.
-            double gain = 1.0;
-            if (m_gainRef > 0.0 && m_step < m_gainRef) gain = m_step / m_gainRef;
-            kernelWeights(w, taps, hw, frac, cut * kL, (float)(cut * gain));
-
-            const S * p = &m_buf[(ip - (size_t)hw + 1) * ch];
+        const S * const w = m_w.data();
+        if (nb == kBatch && same && ch <= 2) {
+            const S * const w0 = w, * const w1 = w + wstride, * const w2 = w + 2 * wstride, * const w3 = w + 3 * wstride;
+            const S * const p0 = bp[0], * const p1 = bp[1], * const p2 = bp[2], * const p3 = bp[3];
             if (ch == 2) {
-#ifdef RETUNE_SSE2
-                mac2(o, w, p, taps);    // both channels in one register, same sums
+#ifdef RETUNE_NEON
+                S * o4[kBatch] = { &out[bo[0]], &out[bo[1]], &out[bo[2]], &out[bo[3]] };
+                const S * const w4[kBatch] = { w0, w1, w2, w3 };
+                mac4x2(o4, w4, bp, btaps);
 #else
-                S a0 = 0, a1 = 0;
-                for (int k = 0; k < taps; ++k) {
-                    a0 += w[k] * p[2 * k];
-                    a1 += w[k] * p[2 * k + 1];
+                S a0 = 0, a1 = 0, b0 = 0, b1 = 0, c0 = 0, c1 = 0, d0 = 0, d1 = 0;
+                for (int k = 0; k < btaps; ++k) {
+                    const S ma0 = w0[k] * p0[2 * k], ma1 = w0[k] * p0[2 * k + 1];
+                    const S mb0 = w1[k] * p1[2 * k], mb1 = w1[k] * p1[2 * k + 1];
+                    const S mc0 = w2[k] * p2[2 * k], mc1 = w2[k] * p2[2 * k + 1];
+                    const S md0 = w3[k] * p3[2 * k], md1 = w3[k] * p3[2 * k + 1];
+                    a0 += ma0; a1 += ma1; b0 += mb0; b1 += mb1;
+                    c0 += mc0; c1 += mc1; d0 += md0; d1 += md1;
                 }
-                o[0] = a0; o[1] = a1;
+                out[bo[0]] = a0; out[bo[0] + 1] = a1;
+                out[bo[1]] = b0; out[bo[1] + 1] = b1;
+                out[bo[2]] = c0; out[bo[2] + 1] = c1;
+                out[bo[3]] = d0; out[bo[3] + 1] = d1;
 #endif
-            } else if (ch == 1) {
-                S a = 0;
-                for (int k = 0; k < taps; ++k) a += w[k] * p[k];
-                o[0] = a;
             } else {
-                for (unsigned c = 0; c < ch; ++c) {
-                    S a = 0;
-                    for (int k = 0; k < taps; ++k) a += w[k] * p[(size_t)k * ch + c];
-                    o[c] = a;
+                S a = 0, b = 0, c = 0, d = 0;
+                for (int k = 0; k < btaps; ++k) {
+                    const S ma = w0[k] * p0[k], mb = w1[k] * p1[k];
+                    const S mc = w2[k] * p2[k], md = w3[k] * p3[k];
+                    a += ma; b += mb; c += mc; d += md;
                 }
+                out[bo[0]] = a; out[bo[1]] = b; out[bo[2]] = c; out[bo[3]] = d;
+            }
+        } else {
+            for (int j = 0; j < nb; ++j) {
+                const S * const wj = w + (size_t)j * wstride;
+                macOne(&out[bo[j]], wj, bp[j], ch, bt[j]);
             }
         }
-
-        ++produced;
-        m_frac += m_step;
-        const double whole = floor(m_frac);
-        m_ipos += (size_t)whole;
-        m_frac -= whole;
-
-        if (m_rampLeft) {
-            if (--m_rampLeft == 0) {
-                m_step = m_target;
-                if (m_target > 0.0) m_gainRef = 0.0;   // up to speed: level is the music's again
-            } else {
-                m_rampE *= m_rampMul;
-                m_step = m_rampA * m_rampE + m_rampB;
-                if (m_step < 0.0) m_step = 0.0;
-            }
-        } else if (m_step != m_target) {
-            m_step += (m_target - m_step) * m_glide;
-            const double d = m_target - m_step;
-            if (d < 1e-9 && d > -1e-9) m_step = m_target;
-        }
+        if (done) break;
     }
 
     out.resize(start + produced * ch);

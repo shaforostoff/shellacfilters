@@ -208,7 +208,7 @@ private:
     size_t             m_dropped;   //!< frames let go off the front since the last reset
     int                m_hwMax;
     std::vector<Sample> m_buf;      //!< interleaved input history and look-ahead
-    std::vector<Sample> m_w;        //!< this output's weights
+    std::vector<Sample> m_w;        //!< weights of the outputs being made, side by side
 };
 
 typedef ResamplerT<float>  Resampler;
