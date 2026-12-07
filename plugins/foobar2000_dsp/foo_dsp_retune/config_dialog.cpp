@@ -2,8 +2,8 @@
  *  foo_dsp_retune - configuration dialog
  *
  *  What Preferences -> DSP -> Configure opens: the speed control from
- *  retune_panel over a placeholder, a line of help, and Defaults, OK and
- *  Cancel. The UI element in ui_element.cpp is the same control with a
+ *  retune_panel over a placeholder, with its "Retune based on tags"
+ *  checkbox, a line of help, and Defaults, OK and Cancel. The UI element in ui_element.cpp is the same control with a
  *  different host.
  * ======================================== */
 
@@ -27,11 +27,24 @@ public:
     void panelChanged(float percent) override {
         // The stop and start times ride along unchanged; the panel has no
         // say over them here.
-        Params p = m_params;
-        p.percent = percent;
-        dsp_preset_impl preset;
-        retune_preset::make(p, preset);
-        m_callback.on_preset_changed(preset);
+        m_params.percent = percent;
+        push();
+    }
+
+    //! Here the checkbox is only the setting: the speed stays where it is,
+    //! and the next track starts at its tag's.
+    bool panelOffersTags() override { return true; }
+    bool panelFromTags() override { return m_params.fromTags; }
+    void panelSetFromTags(bool on) override {
+        m_params.fromTags = on;
+        push();
+    }
+
+    //! Defaults: 0 % and the checkbox clear; the ramp times stay.
+    void defaults() {
+        m_params.percent = Params::defaults().percent;
+        m_params.fromTags = Params::defaults().fromTags;
+        push();
     }
 
     //! The dialog's font; colours are left to the system, as a modal dialog's
@@ -41,6 +54,12 @@ public:
     }
 
 private:
+    void push() {
+        dsp_preset_impl preset;
+        retune_preset::make(m_params, preset);
+        m_callback.on_preset_changed(preset);
+    }
+
     dsp_preset_edit_callback & m_callback;
     HWND                       m_dlg;
     Params                     m_params;
@@ -94,11 +113,8 @@ INT_PTR CALLBACK dialog_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
         case IDC_DEFAULTS:
             if (HIWORD(wp) == BN_CLICKED && st->panel) {
                 st->panel->setPercent(Params::defaults().percent);
-                Params p = st->params;
-                p.percent = Params::defaults().percent;
-                dsp_preset_impl preset;
-                retune_preset::make(p, preset);
-                st->callback->on_preset_changed(preset);
+                st->host->defaults();
+                st->panel->refreshFromTags();
                 SetFocus(st->panel->wnd());
                 return TRUE;
             }

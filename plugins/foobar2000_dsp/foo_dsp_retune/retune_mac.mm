@@ -105,7 +105,7 @@ bool shiftHeld() {
 - (float)retuneStartSeconds;
 - (void)retuneSetStopSeconds:(float)stopSeconds startSeconds:(float)startSeconds;
 //! "Retune based on tags": whether to offer it, whether it is on, and the
-//! user ticking or clearing it. The layout element only.
+//! user ticking or clearing it.
 - (BOOL)retuneOffersTags;
 - (BOOL)retuneFromTags;
 - (void)retuneSetFromTags:(BOOL)on;
@@ -667,7 +667,7 @@ static void retune_transport_changed(void * ctx) {
 
 @implementation FooDspRetuneConfigController {
     dsp_preset_edit_callback_v2::ptr _callback;
-    Params                           _initial;
+    Params                           _params;
     FooDspRetuneView *               _control;
 }
 
@@ -676,16 +676,16 @@ static void retune_transport_changed(void * ctx) {
         _callback = callback;
         dsp_preset_impl preset;
         _callback->get_preset(preset);
-        _initial = retune_preset::parse(preset);
+        _params = retune_preset::parse(preset);
     }
     return self;
 }
 
 - (void)loadView {
-    const CGFloat w = 460, h = 64, margin = 12;
+    const CGFloat w = 460, h = 80, margin = 12;
     NSView * root = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, w, h)];
     _control = [[FooDspRetuneView alloc] initWithFrame:NSInsetRect(root.bounds, margin, margin)
-                                               percent:_initial.percent
+                                               percent:_params.percent
                                                   host:self];
     _control.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     [root addSubview:_control];
@@ -701,10 +701,13 @@ static void retune_transport_changed(void * ctx) {
 }
 
 - (void)retuneChanged:(float)percent {
-    Params p = _initial;   // the stop and start times ride along unchanged
-    p.percent = percent;
+    _params.percent = percent;   // the stop and start times ride along unchanged
+    [self push];
+}
+
+- (void)push {
     dsp_preset_impl preset;
-    retune_preset::make(p, preset);
+    retune_preset::make(_params, preset);
     _callback->set_preset(preset);
 }
 
@@ -713,12 +716,18 @@ static void retune_transport_changed(void * ctx) {
 - (BOOL)retuneCanRemove  { return NO; }
 - (void)retuneRemove     {}
 - (BOOL)retuneHasTransport { return NO; }
-- (float)retuneStopSeconds  { return _initial.stopSeconds; }
-- (float)retuneStartSeconds { return _initial.startSeconds; }
+- (float)retuneStopSeconds  { return _params.stopSeconds; }
+- (float)retuneStartSeconds { return _params.startSeconds; }
 - (void)retuneSetStopSeconds:(float)stopSeconds startSeconds:(float)startSeconds {}
-- (BOOL)retuneOffersTags { return NO; }
-- (BOOL)retuneFromTags   { return _initial.fromTags; }
-- (void)retuneSetFromTags:(BOOL)on {}
+
+//! Here the checkbox is only the setting: the speed stays where it is, and
+//! the next track starts at its tag's.
+- (BOOL)retuneOffersTags { return YES; }
+- (BOOL)retuneFromTags   { return _params.fromTags; }
+- (void)retuneSetFromTags:(BOOL)on {
+    _params.fromTags = on;
+    [self push];
+}
 
 @end
 
