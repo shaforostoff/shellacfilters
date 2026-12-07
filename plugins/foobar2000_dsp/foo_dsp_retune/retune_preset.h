@@ -48,6 +48,17 @@ float startPercent(const metadb_handle_ptr & track, bool fromTags);
 metadb_handle_ptr lastTrack();
 void setLastTrack(const metadb_handle_ptr & track);
 
+//! The settings onto the nearest key below and above for `track`, from its
+//! KEY (or INITIALKEY) and TUNING tags, the keys at A=435 where the recording
+//! year makes that the likelier. False where either tag is missing. Main
+//! thread or any; reads the track's info only.
+bool keySteps(const metadb_handle_ptr & track, retune::KeyStep & down, retune::KeyStep & up);
+
+//! A new track began: the chain's setting catches up with the speed the DSP
+//! started it at - 0 %, or its RETUNE tag's with Retune based on tags on.
+//! Only the speed; a Retune out of the chain stays out. Main thread only.
+void applyStartSpeed(const metadb_handle_ptr & track);
+
 } // namespace retune_preset
 
 #ifdef _WIN32

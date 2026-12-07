@@ -114,4 +114,43 @@ void setLastTrack(const metadb_handle_ptr & track) {
     g_last = track;
 }
 
+bool keySteps(const metadb_handle_ptr & track, retune::KeyStep & down, retune::KeyStep & up) {
+    if (!track.is_valid()) return false;
+    metadb_info_container::ptr info;
+    if (!track->get_info_ref(info) || !info.is_valid()) return false;
+    const file_info & fi = info->info();
+
+    double tuning = 0.0;
+    if (!retune::parseTuning(fi.meta_get("TUNING", 0), tuning)) return false;
+
+    // The year says which A the keys are at, as foo_rubato decides it: the
+    // original date first, being when the side was cut, not reissued.
+    int year = 0;
+    static const char * const dateFields[] =
+        { "ORIGINALDATE", "ORIGINAL DATE", "ORIGINALYEAR", "DATE", "YEAR" };
+    for (const char * field : dateFields) {
+        year = retune::yearOfTag(fi.meta_get(field, 0));
+        if (year) break;
+    }
+    const bool a435 = retune::eraA435(tuning, year);
+
+    static const char * const keyFields[] = { "KEY", "INITIALKEY", "INITIAL KEY" };
+    for (const char * field : keyFields) {
+        int root = 0;
+        bool minor = false;
+        if (retune::parseKey(fi.meta_get(field, 0), root, minor))
+            return retune::keySteps(root, minor, tuning, up, down, a435);
+    }
+    return false;
+}
+
+void applyStartSpeed(const metadb_handle_ptr & track) {
+    Params p;
+    if (!core_read(p)) return;
+    const float want = startPercent(track, p.fromTags);
+    if (p.percent == want) return;
+    p.percent = want;
+    core_write(p, false);
+}
+
 } // namespace retune_preset

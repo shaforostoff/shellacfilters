@@ -18,7 +18,10 @@
  *
  *  In the layout element there is a Stop button as well: the turntable's stop
  *  and start (retune_transport.h), with the ramp times in the right-click
- *  menu.
+ *  menu; two buttons onto the playing track's nearest key below and above,
+ *  from its KEY and TUNING tags (retune_preset::keySteps); and the "Retune
+ *  based on tags" checkbox. Each new track starts at 0 %, or with the
+ *  checkbox ticked at the speed in its RETUNE tag.
  *
  *  The layout element answers to `retune` on a line of View -> Layout -> Edit
  *  Layout:
@@ -101,6 +104,11 @@ bool shiftHeld() {
 - (float)retuneStopSeconds;
 - (float)retuneStartSeconds;
 - (void)retuneSetStopSeconds:(float)stopSeconds startSeconds:(float)startSeconds;
+//! "Retune based on tags": whether to offer it, whether it is on, and the
+//! user ticking or clearing it. The layout element only.
+- (BOOL)retuneOffersTags;
+- (BOOL)retuneFromTags;
+- (void)retuneSetFromTags:(BOOL)on;
 @end
 
 @class FooDspRetuneView;
@@ -131,6 +139,9 @@ static void retune_transport_changed(void * ctx);
 - (void)takePercent:(float)percent;
 - (void)refreshEngaged;
 - (void)refreshTransport;
+- (void)refreshFromTags;
+//! The two settings that put the playing track on a key, or none.
+- (void)setKeySteps:(BOOL)have down:(const retune::KeyStep &)down up:(const retune::KeyStep &)up;
 - (void)flushPush;
 @end
 
@@ -143,6 +154,11 @@ static void retune_transport_changed(void * ctx);
     NSTextField *        _centsUnit;
     NSButton *           _add;
     NSButton *           _transport;
+    NSButton *           _keyDown;
+    NSButton *           _keyUp;
+    NSButton *           _fromTags;
+    BOOL                 _haveKeys;
+    float                _keyDownPct, _keyUpPct;
     float                _value;
     BOOL                 _engaged;
     BOOL                 _dirty;
@@ -195,12 +211,33 @@ static void retune_transport_changed(void * ctx);
                                  @"record spinning up from a standstill.";
             [self addSubview:_transport];
             retune_transport::addListener(&retune_transport_changed, (__bridge void *)self);
+
+            // Hidden until the host hands over a key.
+            _keyDown = [NSButton buttonWithTitle:@"" target:self action:@selector(keyPressed:)];
+            _keyUp   = [NSButton buttonWithTitle:@"" target:self action:@selector(keyPressed:)];
+            _keyDown.toolTip = @"Slows the track onto the nearest key below, from its KEY and TUNING tags.";
+            _keyUp.toolTip   = @"Speeds the track onto the nearest key above, from its KEY and TUNING tags.";
+            _keyDown.hidden = YES;
+            _keyUp.hidden = YES;
+            [self addSubview:_keyDown];
+            [self addSubview:_keyUp];
+        }
+
+        if ([host retuneOffersTags]) {
+            _fromTags = [NSButton checkboxWithTitle:@"Retune based on tags"
+                                             target:self action:@selector(fromTagsPressed:)];
+            _fromTags.toolTip = @"Each new track starts at the speed in its RETUNE tag, for example "
+                                @"\"-3.95% to A=440 (key Ab to G)\". foo_rubato can fill the RETUNE "
+                                @"field. Changes under 1 % are left alone.";
+            [_fromTags sizeToFit];
+            [self addSubview:_fromTags];
         }
 
         [self refreshFields:YES];
         [self applyEngaged];
         [self arrange];
         [self refreshTransport];
+        [self refreshFromTags];
     }
     return self;
 }
@@ -220,6 +257,49 @@ static void retune_transport_changed(void * ctx);
     NSString * title = retune_transport::stopping() ? @"Start" : @"Stop";
     if (![_transport.title isEqualToString:title]) _transport.title = title;
     _transport.enabled = _engaged && retune_transport::available();
+}
+
+- (void)refreshFromTags {
+    if (!_fromTags) return;
+    const NSControlStateValue want = [_host retuneFromTags] ? NSControlStateValueOn
+                                                            : NSControlStateValueOff;
+    if (_fromTags.state != want) _fromTags.state = want;
+}
+
+- (void)fromTagsPressed:(id)sender {
+    [self flushPush];
+    [_host retuneSetFromTags:![_host retuneFromTags]];
+    [self refreshFromTags];
+    [self refreshFields:YES];
+}
+
+- (void)setKeySteps:(BOOL)have down:(const retune::KeyStep &)down up:(const retune::KeyStep &)up {
+    if (!_keyDown) return;
+    NSString * tDown = @"", * tUp = @"";
+    if (have) {
+        _keyDownPct = (float)clampValue(down.percent);
+        _keyUpPct   = (float)clampValue(up.percent);
+        tDown = [NSString stringWithFormat:@"%s%s  %+.2f%%", retune::keyName(down.root, down.minor),
+                                           down.a435 ? "@435" : "", (double)_keyDownPct];
+        tUp   = [NSString stringWithFormat:@"%s%s  %+.2f%%", retune::keyName(up.root, up.minor),
+                                           up.a435 ? "@435" : "", (double)_keyUpPct];
+    }
+    const BOOL changed = have != _haveKeys || ![_keyDown.title isEqualToString:tDown]
+                                           || ![_keyUp.title isEqualToString:tUp];
+    _haveKeys = have;
+    if (!changed) return;
+    _keyDown.title = tDown;
+    _keyUp.title = tUp;
+    _keyDown.hidden = !have;
+    _keyUp.hidden = !have;
+    [self arrange];
+}
+
+- (void)keyPressed:(NSButton *)sender {
+    if (!_haveKeys) return;
+    [self setValue:(sender == _keyUp ? _keyUpPct : _keyDownPct) push:YES];
+    [self flushPush];
+    [self refreshFields:YES];
 }
 
 - (NSTextField *)makeField:(NSString *)tip {
@@ -245,11 +325,24 @@ static void retune_transport_changed(void * ctx);
     [self arrange];
 }
 
-//! One row when there is room - slider, then the fields - otherwise the
-//! fields above the slider.
+//! Width of a push button holding `title`.
+- (CGFloat)buttonWidth:(NSString *)title {
+    NSDictionary * a = @{ NSFontAttributeName: _keyDown.font ?: [NSFont systemFontOfSize:0] };
+    return ceil([title sizeWithAttributes:a].width) + 28;
+}
+
+//! One row when there is room, otherwise stacked:
+//!
+//!   [Stop]  slider  [Add to DSP chain]  [field] %  [field] cents
+//!   [x] Retune based on tags            [Gm -3.72%] [G#m +2.01%]
+//!
+//!   [field] %  [field] cents      [Add to DSP chain] [Stop]
+//!   [Gm -3.72%] [G#m +2.01%]        [x] Retune based on tags
+//!                    slider
 - (void)arrange {
     const NSRect b = self.bounds;
-    const CGFloat m = 8, gap = 4, sep = 12, fieldH = 22, pctW = 66, centsW = 66;
+    const CGFloat W = b.size.width, H = b.size.height;
+    const CGFloat m = 8, gap = 4, sep = 12, fieldH = 22, pctW = 66, centsW = 66, sliderH = 26;
     [_pctUnit sizeToFit];
     [_centsUnit sizeToFit];
     [_add sizeToFit];
@@ -257,35 +350,66 @@ static void retune_transport_changed(void * ctx);
     const CGFloat blockW = pctW + gap + uP + sep + centsW + gap + uC;
     const CGFloat btnW = _engaged ? 0 : _add.frame.size.width;
     const CGFloat tw = _transport ? _transport.frame.size.width : 0;
-    const CGFloat sliderH = 26;
+    const CGFloat chkW = _fromTags ? _fromTags.frame.size.width : 0;
+    const CGFloat btnH = _transport ? _transport.frame.size.height : _add.frame.size.height;
 
-    const BOOL oneRow = (b.size.width - 2 * m >= blockW + (btnW ? btnW + sep : 0)
-                                                 + (tw ? tw + sep : 0) + sep + 120)
-                     || (b.size.height < fieldH + sliderH + 3 * m);
+    // The key buttons sit under the two fields, each at least half their
+    // width so the pair lines up with them.
+    const CGFloat half = floor((blockW - gap) / 2);
+    CGFloat kdW = 0, kuW = 0;
+    if (_haveKeys) {
+        kdW = MAX([self buttonWidth:_keyDown.title], half);
+        kuW = MAX([self buttonWidth:_keyUp.title], half);
+    }
+    const CGFloat keysW = _haveKeys ? kdW + gap + kuW : 0;
+    const CGFloat colW = MAX(keysW, blockW);
+    const CGFloat colH = fieldH + ((_haveKeys || _fromTags) ? gap + btnH : 0);
 
-    CGFloat bx, by, sx, sw, sy, btx, bty, tx, ty;
+    // One row or stacked is decided on the widest key labels there can be,
+    // so the layout does not flip from one track to the next.
+    CGFloat colWMax = colW;
+    if (_keyDown) colWMax = MAX(colWMax, 2 * MAX([self buttonWidth:@"G#m@435  +8.88%"], half) + gap);
+    CGFloat rowNeed = colWMax + (btnW ? btnW + sep : 0) + (tw ? tw + sep : 0) + sep + 120;
+    if (chkW) rowNeed = MAX(rowNeed, colWMax + sep + chkW);
+    const BOOL oneRow = (W - 2 * m >= rowNeed) || (H < colH + sliderH + 3 * m);
+
+    CGFloat bx, by, sx, sw, sy, btx, bty, tx, ty, kdX, kuX, kY, cX, cY;
     if (oneRow) {
-        const CGFloat cy = floor(b.size.height / 2);
-        bx = b.size.width - m - blockW;
-        by = cy - fieldH / 2;
-        btx = bx - sep - btnW;
+        const CGFloat colX = W - m - colW;
+        const CGFloat colY = floor((H - colH) / 2);
+        const CGFloat cy = _fromTags ? colY + fieldH / 2 : floor(H / 2);
+        bx = W - m - blockW;
+        by = colY;
+        kY = colY + fieldH + gap;
+        kuX = W - m - kuW;
+        kdX = kuX - gap - kdW;
+        btx = colX - sep - btnW;
         bty = cy - _add.frame.size.height / 2;
         tx = m;
-        ty = cy - _transport.frame.size.height / 2;
+        ty = cy - btnH / 2;
+        cX = m;
+        cY = kY;
         sx = tw ? m + tw + sep : m;
-        sw = (btnW ? btx : bx) - sep - sx;
+        sw = (btnW ? btx : colX) - sep - sx;
         sy = cy - sliderH / 2;
     } else {
+        const CGFloat blockH = colH + sep + sliderH;
+        const CGFloat y0 = MAX(m, floor((H - blockH) / 2));
         bx = m;
-        by = m;
-        tx = b.size.width - m - tw;
-        ty = m;
+        by = y0;
+        tx = W - m - tw;
+        ty = y0 + (fieldH - btnH) / 2;
         btx = tx - (tw ? gap : 0) - btnW;
-        bty = m;
+        bty = ty;
+        kY = y0 + fieldH + gap;
+        kdX = m;
+        kuX = kdX + kdW + gap;
+        cX = W - m - chkW;
+        if (_haveKeys && cX < kuX + kuW + sep) cX = kuX + kuW + sep;
+        cY = kY;
         sx = m;
-        sw = b.size.width - 2 * m;
-        const CGFloat top = m + fieldH;
-        sy = top + floor((b.size.height - top - sliderH) / 2);
+        sw = W - 2 * m;
+        sy = y0 + colH + sep;
     }
     if (sw < 40) sw = 40;
 
@@ -299,6 +423,12 @@ static void retune_transport_changed(void * ctx);
     _add.hidden = _engaged;
     if (!_engaged) _add.frameOrigin = NSMakePoint(btx, bty);
     if (_transport) _transport.frameOrigin = NSMakePoint(tx, ty);
+    if (_haveKeys) {
+        _keyDown.frame = NSMakeRect(kdX, kY, kdW, btnH);
+        _keyUp.frame   = NSMakeRect(kuX, kY, kuW, btnH);
+    }
+    if (_fromTags)
+        _fromTags.frameOrigin = NSMakePoint(cX, cY + floor((btnH - _fromTags.frame.size.height) / 2));
 }
 
 // -- value --------------------------------------------------------------------
@@ -586,6 +716,9 @@ static void retune_transport_changed(void * ctx) {
 - (float)retuneStopSeconds  { return _initial.stopSeconds; }
 - (float)retuneStartSeconds { return _initial.startSeconds; }
 - (void)retuneSetStopSeconds:(float)stopSeconds startSeconds:(float)startSeconds {}
+- (BOOL)retuneOffersTags { return NO; }
+- (BOOL)retuneFromTags   { return _initial.fromTags; }
+- (void)retuneSetFromTags:(BOOL)on {}
 
 @end
 
@@ -616,10 +749,18 @@ NSHashTable<FooDspRetuneElementController *> * live_elements() {
     return table;
 }
 
+//! The track playing now (or paused), if any.
+metadb_handle_ptr now_playing() {
+    metadb_handle_ptr track;
+    if (!playback_control::get()->get_now_playing(track)) track.release();
+    return track;
+}
+
 } // anonymous namespace
 
 @interface FooDspRetuneElementController : NSViewController <FooDspRetuneHost>
 - (void)chainChanged:(const Params &)params engaged:(bool)engaged;
+- (void)trackChanged:(const metadb_handle_ptr &)track;
 @end
 
 @implementation FooDspRetuneElementController {
@@ -637,11 +778,33 @@ NSHashTable<FooDspRetuneElementController *> * live_elements() {
 }
 
 - (void)loadView {
-    _control = [[FooDspRetuneView alloc] initWithFrame:NSMakeRect(0, 0, 420, 44)
+    _control = [[FooDspRetuneView alloc] initWithFrame:NSMakeRect(0, 0, 420, 64)
                                                percent:_params.percent
                                                   host:self];
     self.view = _control;
     [live_elements() addObject:self];
+    [self trackChanged:now_playing()];
+}
+
+//! A new track playing, its tags edited, or playback stopped (null).
+- (void)trackChanged:(const metadb_handle_ptr &)track {
+    retune::KeyStep down, up;
+    const bool have = retune_preset::keySteps(track, down, up);
+    [_control setKeySteps:have down:down up:up];
+}
+
+- (BOOL)retuneOffersTags { return YES; }
+- (BOOL)retuneFromTags   { return _params.fromTags; }
+
+//! On: the playing track goes to its tag's speed now, as a new one would.
+//! Off: the speed stays where it is, and the next track starts at 0 %.
+- (void)retuneSetFromTags:(BOOL)on {
+    _params.percent = [_control percent];
+    _params.fromTags = on;
+    if (on) _params.percent = retune_preset::startPercent(now_playing(), true);
+    _params.sanitize();
+    [_control takePercent:_params.percent];
+    retune_preset::core_write(_params, false);
 }
 
 - (void)dealloc {
@@ -692,6 +855,7 @@ NSHashTable<FooDspRetuneElementController *> * live_elements() {
         [_control takePercent:params.percent];
     }
     [_control refreshEngaged];
+    [_control refreshFromTags];
 }
 
 @end
@@ -744,5 +908,47 @@ public:
 };
 
 FB2K_SERVICE_FACTORY(retune_chain_watch_mac);
+
+//! The Windows element's retune_key_watch (ui_element.cpp): each new track
+//! starts at its own speed, and the key buttons follow the playing track.
+class retune_key_watch_mac : public play_callback_static {
+public:
+    unsigned get_flags() override {
+        return flag_on_playback_starting | flag_on_playback_new_track | flag_on_playback_stop
+             | flag_on_playback_edited;
+    }
+
+    //! Playback started anew: its first track is a new one, even the last
+    //! track played again.
+    void on_playback_starting(play_control::t_track_command, bool) override {
+        retune_preset::setLastTrack(metadb_handle_ptr());
+    }
+
+    void on_playback_new_track(metadb_handle_ptr track) override {
+        retune_preset::setLastTrack(track);
+        retune_preset::applyStartSpeed(track);
+        tell(track);
+    }
+    void on_playback_edited(metadb_handle_ptr track) override { tell(track); }
+    void on_playback_stop(play_control::t_stop_reason reason) override {
+        if (reason != play_control::stop_reason_starting_another) tell(metadb_handle_ptr());
+    }
+
+    void on_playback_seek(double) override {}
+    void on_playback_pause(bool) override {}
+    void on_playback_dynamic_info(const file_info &) override {}
+    void on_playback_dynamic_info_track(const file_info &) override {}
+    void on_playback_time(double) override {}
+    void on_volume_change(float) override {}
+
+private:
+    static void tell(const metadb_handle_ptr & track) {
+        for (FooDspRetuneElementController * c in live_elements().allObjects) {
+            [c trackChanged:track];
+        }
+    }
+};
+
+FB2K_SERVICE_FACTORY(retune_key_watch_mac);
 
 } // anonymous namespace
