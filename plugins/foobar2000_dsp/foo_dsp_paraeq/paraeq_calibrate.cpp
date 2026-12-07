@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <math.h>
 #include <mutex>
+#include <string.h>
 
 namespace paraeq_calib {
 
@@ -908,44 +909,121 @@ namespace tap {
 std::atomic<int> g_open(0);
 
 namespace {
-std::mutex           s_lock;
-std::vector<Segment> s_pending;
 
-//! If the window stops draining, keep at most this much.
-const double kMaxPendingSec = 30.0;
+//! The ring, written by pushMono() and read by drain(). Samples are numbered
+//! from the start of the process: s_write is how many were ever pushed, and
+//! sample k lives at s_ring[k & kMask]. A rate change is a record of the
+//! number of the first sample at the new rate, in a ring of its own, written
+//! before that sample is.
+const unsigned kOrder   = 20;
+const size_t   kSize    = (size_t)1 << kOrder;
+const size_t   kMask    = kSize - 1;
+const size_t   kChanges = 64;
+
+struct Change {
+    uint64_t at;
+    unsigned rate;
+};
+
+float                 s_ring[kSize];
+std::atomic<uint64_t> s_write(0);
+Change                s_change[kChanges];
+std::atomic<uint64_t> s_changes(0);
+std::atomic_flag      s_pushing = ATOMIC_FLAG_INIT;
+unsigned              s_pushRate = 0;     //!< the pushing side's, under s_pushing
+
+//! The drain's side, under s_drain. It keeps at most half the ring behind
+//! the writer, so the stretch it copies is not the one being overwritten
+//! unless half a million samples go in during the copy.
+std::mutex s_drain;
+uint64_t   s_read       = 0;
+uint64_t   s_changeRead = 0;
+unsigned   s_readRate   = 0;
+
+//! Puts the drain level with the writer: what was pushed so far is dropped,
+//! and the rate is the last one recorded.
+void catchUp()
+{
+    const uint64_t changes = s_changes.load(std::memory_order_acquire);
+    s_read = s_write.load(std::memory_order_acquire);
+    s_changeRead = changes;
+    s_readRate = changes > 0 ? s_change[(changes - 1) % kChanges].rate : 0;
+}
+
 } // anonymous namespace
 
-void open() { g_open.fetch_add(1); }
+void open()
+{
+    std::lock_guard<std::mutex> lock(s_drain);
+    if (g_open.fetch_add(1) == 0) catchUp();
+}
 
 void close()
 {
-    if (g_open.fetch_sub(1) == 1) {
-        std::lock_guard<std::mutex> lock(s_lock);
-        s_pending.clear();
-    }
+    g_open.fetch_sub(1);
 }
 
 void pushMono(const float * mono, size_t n, unsigned rate)
 {
     if (n == 0 || rate == 0) return;
-    std::lock_guard<std::mutex> lock(s_lock);
-    if (s_pending.empty() || s_pending.back().rate != rate) {
-        if (s_pending.size() >= 16) s_pending.erase(s_pending.begin());
-        s_pending.push_back(Segment());
-        s_pending.back().rate = rate;
-        s_pending.back().samples.reserve(rate);
+    if (s_pushing.test_and_set(std::memory_order_acquire)) return;
+
+    uint64_t w = s_write.load(std::memory_order_relaxed);
+    if (rate != s_pushRate) {
+        const uint64_t k = s_changes.load(std::memory_order_relaxed);
+        s_change[k % kChanges].at = w;
+        s_change[k % kChanges].rate = rate;
+        s_changes.store(k + 1, std::memory_order_release);
+        s_pushRate = rate;
     }
-    std::vector<float> & v = s_pending.back().samples;
-    v.insert(v.end(), mono, mono + n);
-    const size_t cap = (size_t)(kMaxPendingSec * rate);
-    if (v.size() > cap) v.erase(v.begin(), v.begin() + (v.size() - cap / 2));
+    // At most a ring's worth: the rest would only overwrite itself.
+    if (n > kSize) { mono += n - kSize; n = kSize; }
+    const size_t at = (size_t)(w & kMask);
+    const size_t first = std::min(n, kSize - at);
+    memcpy(s_ring + at, mono, first * sizeof(float));
+    memcpy(s_ring, mono + first, (n - first) * sizeof(float));
+    s_write.store(w + n, std::memory_order_release);
+
+    s_pushing.clear(std::memory_order_release);
 }
 
 void drain(std::vector<Segment> & out)
 {
-    std::lock_guard<std::mutex> lock(s_lock);
-    for (size_t i = 0; i < s_pending.size(); ++i) out.push_back(std::move(s_pending[i]));
-    s_pending.clear();
+    std::lock_guard<std::mutex> lock(s_drain);
+
+    // Changes first, then samples: a change is published before the samples
+    // it is about, so every sample read below has its rate recorded already.
+    const uint64_t changes = s_changes.load(std::memory_order_acquire);
+    const uint64_t w = s_write.load(std::memory_order_acquire);
+
+    if (changes - s_changeRead > kChanges) s_changeRead = changes - kChanges;
+    if (w - s_read > kSize / 2) s_read = w - kSize / 2;
+
+    while (s_read < w) {
+        // The rate in force at s_read, and where it next changes.
+        uint64_t end = w;
+        while (s_changeRead < changes) {
+            const Change & c = s_change[s_changeRead % kChanges];
+            if (c.at > s_read) { end = std::min<uint64_t>(c.at, w); break; }
+            s_readRate = c.rate;
+            ++s_changeRead;
+        }
+        if (end <= s_read) break;
+
+        const size_t n = (size_t)(end - s_read);
+        if (s_readRate != 0) {
+            if (out.empty() || out.back().rate != s_readRate) {
+                out.push_back(Segment());
+                out.back().rate = s_readRate;
+            }
+            std::vector<float> & v = out.back().samples;
+            const size_t at = (size_t)(s_read & kMask);
+            const size_t first = std::min(n, kSize - at);
+            v.insert(v.end(), s_ring + at, s_ring + at + first);
+            v.insert(v.end(), s_ring, s_ring + (n - first));
+        }
+        s_read = end;
+    }
 }
 
 } // namespace tap

@@ -300,11 +300,18 @@ private:
 //! Process-wide, because the DSP instance and the window that measures are
 //! made by different parts of foobar2000 and do not know about each other.
 //! Closed, it costs the playback thread one relaxed atomic load per chunk.
+//! Open, a copy into a ring: no lock and no allocation on the playback side,
+//! so a host whose render thread is real-time can push from it. The ring is
+//! static, 2^20 samples, 22 s at 48 kHz; what the drain has not taken by then
+//! is lost, the oldest first. One push at a time: a push that finds another
+//! one under way - a second equaliser, in a converter on another thread -
+//! drops its chunk rather than wait.
 namespace tap {
 
 extern std::atomic<int> g_open;
 
-//! Reference counted: the window opens it and closes it.
+//! Reference counted: the window opens it and closes it. The first open
+//! drops whatever was left over from the last one.
 void open();
 void close();
 
@@ -315,12 +322,15 @@ struct Segment {
     std::vector<float> samples;
 };
 
+//! The playback thread's side: wait-free, allocation-free.
 void pushMono(const float * mono, size_t n, unsigned rate);
 
-//! Moves everything pushed since the last drain into `out`, oldest first.
+//! Moves everything pushed since the last drain into `out`, oldest first, a
+//! Segment per stretch at one rate. Any thread; drains are serialised.
 void drain(std::vector<Segment> & out);
 
 //! Interleaved, any sample type, any channel count: averaged to mono.
+//! Allocation-free too: the mono mix goes through a buffer on the stack.
 template<typename Sample>
 void push(const Sample * interleaved, size_t frames, unsigned channels, unsigned rate)
 {

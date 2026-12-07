@@ -14,15 +14,38 @@
 #include "paraeq_calibrate.h"
 #include "paraeq_core.h"
 
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
+#include <new>
+#include <thread>
 #include <vector>
 
 using namespace paraeq_calib;
 
 static int sFail = 0;
+
+//! Heap use on a thread that has armed this: the tap's playback side must
+//! have none. Global operator new is replaced for the whole test; only an
+//! armed thread is counted.
+static thread_local bool tArmed = false;
+static std::atomic<size_t> sNews(0);
+
+void * operator new(size_t n)
+{
+    if (tArmed) ++sNews;
+    void * p = malloc(n ? n : 1);
+    if (!p) throw std::bad_alloc();
+    return p;
+}
+void * operator new[](size_t n) { return operator new(n); }
+void operator delete(void * p) noexcept { free(p); }
+void operator delete[](void * p) noexcept { free(p); }
+void operator delete(void * p, size_t) noexcept { free(p); }
+void operator delete[](void * p, size_t) noexcept { free(p); }
 static const double kPi = 3.14159265358979323846;
 
 static void ckTrue(const char * what, bool ok)
@@ -248,8 +271,113 @@ static bool allInRange(const Result & r)
     return true;
 }
 
+//! The tap: what is pushed comes out of drain() whole and in order, split by
+//! rate, and never under a closed tap's leftovers; a drain that falls far
+//! behind loses the oldest; and a producer on its own thread, pushing as a
+//! render thread would, is never torn by a drain running beside it.
+static void testTap()
+{
+    printf("tap\n");
+    std::vector<tap::Segment> segs;
+    std::vector<float> a(1000), b(700);
+    for (size_t i = 0; i < a.size(); ++i) a[i] = (float)i;
+    for (size_t i = 0; i < b.size(); ++i) b[i] = -(float)i;
+
+    tap::pushMono(a.data(), a.size(), 44100);       // closed: not to be seen
+    tap::open();
+    ckTrue("open: active", tap::active());
+    tap::drain(segs);
+    ckTrue("open drops what was pushed before it", segs.empty());
+
+    tArmed = true;
+    tap::pushMono(a.data(), 400, 44100);
+    tap::pushMono(a.data() + 400, 600, 44100);
+    tap::pushMono(b.data(), b.size(), 48000);
+    tap::push(a.data(), 5, 2, 44100);               // interleaved: (0+1)/2 ...
+    tArmed = false;
+    ckTrue("push allocates nothing", sNews.load() == 0);
+    tap::drain(segs);
+    ckTrue("three segments, by rate",
+           segs.size() == 3 && segs[0].rate == 44100 && segs[1].rate == 48000 && segs[2].rate == 44100);
+    ckTrue("samples whole and in order, stereo averaged to mono",
+           segs.size() == 3 && segs[0].samples == a && segs[1].samples == b
+           && segs[2].samples == std::vector<float>({ 0.5f, 2.5f, 4.5f, 6.5f, 8.5f }));
+    segs.clear();
+    tap::drain(segs);
+    ckTrue("a second drain has nothing", segs.empty());
+
+    // Five seconds at 48 kHz in small pushes, far more than half the ring
+    // (2^19): the drain keeps the newest half, still in order.
+    {
+        std::vector<float> chunk(512);
+        float k = 0.0f;
+        for (int i = 0; i < 2000; ++i) {
+            for (size_t j = 0; j < chunk.size(); ++j) chunk[j] = k++;
+            tap::pushMono(chunk.data(), chunk.size(), 48000);
+        }
+        segs.clear();
+        tap::drain(segs);
+        bool ordered = segs.size() == 1 && !segs[0].samples.empty();
+        if (ordered) {
+            const std::vector<float> & v = segs[0].samples;
+            for (size_t i = 1; i < v.size() && ordered; ++i) ordered = v[i] == v[i - 1] + 1.0f;
+            ordered = ordered && v.back() == k - 1.0f && v.size() == ((size_t)1 << 19);
+        }
+        ckTrue("overrun: the newest half ring, in order", ordered);
+    }
+
+    // A producer thread against a draining one: every sample arrives once, in
+    // order, and a rate change splits where it was made. The producer is held
+    // within a quarter ring of the drain, as playback is by real time; far
+    // faster than real time, still, so the two overlap all the time.
+    {
+        const int kPushes = 20000;
+        std::atomic<bool> done(false);
+        std::atomic<size_t> received(0);
+        std::thread producer([&] {
+            std::vector<float> chunk(256);
+            tArmed = true;
+            float k = 0.0f;
+            for (int i = 0; i < kPushes; ++i) {
+                for (size_t j = 0; j < chunk.size(); ++j) chunk[j] = k++;
+                while ((size_t)k - received.load() > ((size_t)1 << 18)) std::this_thread::yield();
+                tap::pushMono(chunk.data(), chunk.size(), (i / 1000) % 2 ? 48000u : 44100u);
+            }
+            tArmed = false;
+            done = true;
+        });
+        std::vector<float> got;
+        bool ratesRight = true;
+        for (;;) {
+            const bool last = done.load();
+            segs.clear();
+            tap::drain(segs);
+            for (const tap::Segment & s : segs) {
+                for (size_t j = 0; j < s.samples.size(); ++j) {
+                    const unsigned want = ((size_t)s.samples[j] / 256 / 1000) % 2 ? 48000u : 44100u;
+                    if (s.rate != want) ratesRight = false;
+                }
+                got.insert(got.end(), s.samples.begin(), s.samples.end());
+            }
+            received = got.size();
+            if (last) break;
+        }
+        producer.join();
+        bool whole = got.size() == (size_t)kPushes * 256;
+        for (size_t i = 0; i < got.size() && whole; ++i) whole = got[i] == (float)i;
+        printf("  %zu samples through, %d rate changes\n", got.size(), kPushes / 1000 - 1);
+        ckTrue("concurrent: every sample once, in order", whole);
+        ckTrue("concurrent: each at the rate it was pushed at", ratesRight);
+        ckTrue("concurrent: the producer allocated nothing", sNews.load() == 0);
+    }
+
+    tap::close();
+    ckTrue("closed: inactive", !tap::active());
+}
+
 int main()
 {
+    testTap();
     // Resampler: a 1 kHz sine at 44.1 kHz comes out at 8 kHz with its level.
     {
         Resampler rs;
