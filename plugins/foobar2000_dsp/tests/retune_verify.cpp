@@ -7,7 +7,7 @@
  *  4. Chunking does not change the output: one call or a thousand ragged
  *     ones, the same samples.
  *  5. A tone comes out at ratio times its frequency, clean: least-squares
- *     fit to the ideal sine, residual at least 70 dB down.
+ *     fit to the ideal sine, residual at least 100 dB down.
  *  6. Speeding up does not alias: a tone that would land above Nyquist is
  *     filtered out rather than folded back.
  *  7. Moving the control glides: no step in the waveform, and the ratio
@@ -344,7 +344,7 @@ int main() {
             snprintf(what, sizeof(what),
                      "%5.0f Hz at x%.4f -> %7.1f Hz: residual %.1f dB, gain %+.3f dB",
                      k.f, k.ratio, k.f * k.ratio, res, 20 * log10(amp / 0.5));
-            check(res < -70.0 && fabs(20 * log10(amp / 0.5)) < 0.1, what);
+            check(res < -100.0 && fabs(20 * log10(amp / 0.5)) < 0.1, what);
         }
     }
 
@@ -359,7 +359,7 @@ int main() {
             char what[160];
             snprintf(what, sizeof(what), "%.1f kHz at +20 %% would land at %.1f kHz: %.1f dB",
                      f / 1000, f * 1.2 / 1000, level);
-            check(level < -55.0, what);
+            check(level < -90.0, what);
         }
     }
 

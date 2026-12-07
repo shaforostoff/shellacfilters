@@ -16,7 +16,7 @@ DECLARE_COMPONENT_VERSION(
     "to +20 % (-386 to +316 cents). There is no time stretching: a faster record\n"
     "is a higher one, as on a turntable.\n"
     "\n"
-    "The resampler is a Kaiser-windowed sinc, 48 taps at unity, with its cutoff\n"
+    "The resampler is a Kaiser-windowed sinc, 64 taps at unity, with its cutoff\n"
     "brought down above unity so a faster setting cannot alias. Moving the\n"
     "control glides the speed over about 40 ms rather than stepping it, so\n"
     "nothing clicks. At 0 % the audio passes through bit for bit.\n"

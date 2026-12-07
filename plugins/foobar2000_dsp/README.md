@@ -3686,21 +3686,22 @@ The command is process-wide, so a conversion running the same DSP chain at the
 moment of a press would follow it too.
 
 **The resampler** (`foo_dsp_retune/retune_core.{h,cpp}`) evaluates each output
-sample at a fractional input position with a Kaiser-windowed sinc, 24 zero
-crossings a side (48 taps at unity, beta 7), and advances the position by the
+sample at a fractional input position with a Kaiser-windowed sinc, 32 zero
+crossings a side (64 taps at unity, beta 8.6), and advances the position by the
 ratio. Above unity the cutoff comes down with the ratio, so a tone that would
-land above Nyquist is filtered out rather than folded back: 21 kHz at +20 % comes
-out 76 dB down. The kernel is a 256-point-per-crossing table interpolated
-linearly, and the weights are worked out once per output sample for every
-channel, so stereo costs about one multiply-add per tap per channel - around
-140-210x real time on the dev machine. It runs in the host's sample type, float
-in 32-bit foobar2000 and double in 64-bit 2.x.
+land above Nyquist is filtered out rather than folded back: 21 kHz at +20 %
+comes out 106 dB down, and a tone inside the band comes out clean to about -105
+dB. The kernel is a 256-point-per-crossing table interpolated linearly, and the
+weights are worked out once per output sample for every channel, so stereo costs
+about one multiply-add per tap per channel - around 250x real time on the dev
+machine, and 0.85 % of one Haswell core. It runs in the host's sample type,
+float in 32-bit foobar2000 and double in 64-bit 2.x.
 
 A move glides the ratio over about 40 ms instead of stepping it, so dragging
 bends the pitch without a click. **At 0 % on a whole-sample position the output
 is the input, bit for bit**, so Retune at its default changes nothing and holds
 nothing back. Off 0 % it holds the kernel's half width of look-ahead, at most
-30 frames. Track changes are left alone, since a gapless join is one signal and
+40 frames. Track changes are left alone, since a gapless join is one signal and
 the record keeps turning across it; end of playback plays out what is held, and
 a seek drops it.
 

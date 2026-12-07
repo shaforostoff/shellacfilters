@@ -16,7 +16,7 @@
  *  at 256 points per zero crossing, interpolated linearly - and the weights
  *  are worked out once per output sample and shared by every channel, so a
  *  stereo stream costs about one multiply-add per tap per channel plus the
- *  lookup. At 48 taps that is a few per cent of one 2014 MacBook Air core
+ *  lookup. At 64 taps that is a few per cent of one 2014 MacBook Air core
  *  at most.
  *
  *  Moving the control glides the ratio rather than stepping it, the way a
@@ -26,7 +26,7 @@
  *  At 0 % on a whole-sample position the output is the input, copied rather
  *  than filtered, so the DSP sitting in the chain at its default changes
  *  nothing and holds nothing back. Leaving 0 % makes the filter wait for its
- *  half width of look-ahead - at most 30 frames, under a millisecond - which
+ *  half width of look-ahead - at most 40 frames, about a millisecond - which
  *  delays the stream by that much without a gap or a step in it.
  *
  *  No SDK in here, so the tests build without foobar2000.
@@ -115,10 +115,10 @@ struct Params {
 template <typename Sample>
 class ResamplerT {
 public:
-    //! Zero crossings each side of the kernel at unity. 24 puts the
-    //! transition band about 4 kHz wide at 44.1 kHz with the stopband some
-    //! 70 dB down, which is to say the passband runs to about 19 kHz.
-    enum { kZeros = 24 };
+    //! Zero crossings each side of the kernel at unity. 32 puts the
+    //! transition band about 3.5 kHz wide at 44.1 kHz with the stopband some
+    //! 90 dB down: flat to 19 kHz, -0.2 dB at 20.
+    enum { kZeros = 32 };
 
     ResamplerT();
 

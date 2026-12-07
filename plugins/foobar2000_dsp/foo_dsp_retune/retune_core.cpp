@@ -30,19 +30,21 @@ namespace retune {
 
 namespace {
 
-const int kZeros = 24;
+const int kZeros = 32;
 const double kPi = 3.14159265358979323846;
 
 //! Table points per zero crossing. Linear interpolation between them is
-//! within 2e-5 of the true kernel, about -94 dB, which is below the window's
-//! own stopband; the table is 24 kB, which stays in a 2014 core's L2.
+//! within 2e-5 of the true kernel at any one weight; summed over the taps it
+//! is below the window's own stopband (512 points measure the same). The
+//! table is 32 kB and its pairs copy 64 kB, which stay in a 2014 core's L2.
 const int kL = 256;
 
 const int kTableLen = kZeros * kL;
 
-//! The window. 7 trades the 70 dB stopband against the transition width
-//! that 24 zero crossings allow.
-const double kBeta = 7.0;
+//! The window. 8.6 trades a stopband some 90 dB down against the transition
+//! width that 32 zero crossings allow: a tone comes out clean to -100 dB,
+//! where 24 crossings and 7 gave -84, at about 1.27x the cost.
+const double kBeta = 8.6;
 
 //! Where the passband ends, as a fraction of Nyquist, before the ratio has
 //! its say. Below 1 so that the -6 dB point sits under Nyquist rather than on
