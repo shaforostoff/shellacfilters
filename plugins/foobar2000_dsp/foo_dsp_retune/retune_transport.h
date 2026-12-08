@@ -67,6 +67,10 @@ void logGone(const void * owner);
 //! the flush is the seek of a flushed cancel rather than one of the user's.
 bool takeResume(double & speed);
 
+//! foobar2000's output buffer, Preferences / Output, in seconds (0.05..10).
+//! Asks the core: for the DSP's configure at a format change, not per chunk.
+double outputBufferSeconds();
+
 // -- the main thread ------------------------------------------------------------
 
 //! Whether the button reads Start: a stop has been asked for and not yet

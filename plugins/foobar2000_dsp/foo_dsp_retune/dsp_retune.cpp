@@ -176,7 +176,14 @@ public:
             // format, ahead of this chunk, then the resampler starts afresh.
             drainInto();
             try {
-                m_rs.configure(channels, (double)rate, m_setting);
+                // Room to hold input at a standstill until the pause lands, a
+                // buffer's length after it, with two seconds over for what a
+                // stop's slow tail leaves held; and the output vector sized
+                // for the most one chunk makes. Nothing after this grows.
+                double hold = retune_transport::outputBufferSeconds() + 2.0;
+                if (hold < retune::Resampler::kHoldSeconds) hold = retune::Resampler::kHoldSeconds;
+                m_rs.configure(channels, (double)rate, m_setting, hold);
+                m_rs.reserveOutput(m_out);
             } catch (const std::bad_alloc &) {
                 m_channels = 0; m_rate = 0;
                 return true;

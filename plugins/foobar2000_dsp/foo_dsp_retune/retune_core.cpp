@@ -421,14 +421,27 @@ ResamplerT<S>::ResamplerT()
 }
 
 template <typename S>
-void ResamplerT<S>::configure(unsigned channels, double sampleRate, double ratio) {
+void ResamplerT<S>::configure(unsigned channels, double sampleRate, double ratio,
+                              double holdSeconds) {
     m_channels = channels;
     m_rate = (sampleRate > 0.0) ? sampleRate : 44100.0;
     m_glide = 1.0 - exp(-1.0 / (kGlideSeconds * m_rate));
     m_target = clampRatio(ratio);
     m_w.assign((size_t)(2 * m_hwMax + 4) * kBatch, S(0));   // + 4: kernelWeights rounds up
-    m_buf.assign((size_t)(m_hwMax * 4 + 8192) * channels, S(0));
+    // Room for a chunk, the kernel's history and look-ahead, and what a
+    // standstill holds until the pause lands; held input then plays out of
+    // the same buffer a kMaxOut at a time.
+    if (!(holdSeconds >= 0.0)) holdSeconds = 0.0;
+    if (holdSeconds > kMaxHoldSeconds) holdSeconds = kMaxHoldSeconds;
+    const size_t hold = (size_t)(holdSeconds * m_rate);
+    m_buf.assign(((size_t)m_hwMax * 4 + kMaxBlock + hold) * channels, S(0));
     reset(m_target);
+}
+
+template <typename S>
+void ResamplerT<S>::reserveOutput(std::vector<S> & out) const {
+    // kMaxOut for process(); a block more for a drain with input held behind it.
+    out.reserve((size_t)(kMaxOut + kMaxBlock) * m_channels);
 }
 
 template <typename S>
@@ -538,14 +551,27 @@ size_t ResamplerT<S>::process(const S * in, size_t frames, std::vector<S> & out)
     if (m_channels == 0) return 0;
     // Stopped, input is held for the start; past 20 s of it the host has
     // plainly not paused, and the rest is let go rather than kept forever.
-    if (frames && stopped() && (double)m_frames > 20.0 * m_rate) frames = 0;
+    if (frames && stopped() && (double)m_frames > kMaxHoldSeconds * m_rate) frames = 0;
     if (frames) {
         const size_t need = (m_frames + frames) * m_channels;
-        if (m_buf.size() < need) m_buf.resize(need);
+        if (m_buf.size() < need) {
+            // Standing still past what configure() made room for: straight to
+            // the most a standstill holds, so it grows once rather than at
+            // every doubling on the way there.
+            size_t grow = need;
+            if (stopped()) {
+                const size_t most = ((size_t)(kMaxHoldSeconds * m_rate) + (size_t)m_hwMax * 4
+                                     + kMaxBlock) * m_channels;
+                if (grow < most) grow = most;
+            }
+            m_buf.resize(grow);
+        }
         memcpy(&m_buf[m_frames * m_channels], in, frames * m_channels * sizeof(S));
         m_frames += frames;
     }
-    const size_t n = run((size_t)-1, out);
+    // kMaxOut, or twice the chunk for a host handing over bigger ones than
+    // kMaxBlock, so that what is held still goes down chunk by chunk.
+    const size_t n = run((size_t)-1, kMaxOut + 2 * frames, out);
     discardConsumed();
     return n;
 }
@@ -559,25 +585,32 @@ size_t ResamplerT<S>::drain(std::vector<S> & out) {
     if (m_buf.size() < need) m_buf.resize(need);
     memset(&m_buf[m_frames * m_channels], 0, pad * m_channels * sizeof(S));
     m_frames += pad;
-    const size_t n = run(end, out);
+    const size_t n = run(end, (size_t)-1, out);
     reset();
     return n;
 }
 
 template <typename S>
-size_t ResamplerT<S>::run(size_t limitFrames, std::vector<S> & out) {
+size_t ResamplerT<S>::run(size_t limitFrames, size_t maxOut, std::vector<S> & out) {
     const unsigned ch = m_channels;
     const size_t start = out.size();
 
     // Room for what the held frames make at the slower of the two ratios in
     // play, so the loop writes through a pointer; grown if a ramp towards 0
-    // makes more than that.
+    // makes more than that, up to maxOut. Past maxOut the input stays held for
+    // the next call: near the end of a stop one chunk would otherwise make
+    // seconds of output, and so would the start that plays out a standstill.
     {
         const double held = (double)m_frames - (double)m_ipos - m_frac;
         double slowest = (m_step < m_target) ? m_step : m_target;
         if (slowest < 0.25) slowest = 0.25;
-        const size_t most = held > 0.0 ? (size_t)(held / slowest) + 2 : 0;
-        out.resize(start + most * ch);
+        size_t most = held > 0.0 ? (size_t)(held / slowest) + 2 : 0;
+        if (most > maxOut) most = maxOut;
+        // Past what reserveOutput() gave: half again, so the next chunk of the
+        // same size, a few frames of look-ahead longer, fits.
+        const size_t need = start + most * ch;
+        if (need > out.capacity()) out.reserve(need + need / 2);
+        out.resize(need);
     }
     size_t capacity = (out.size() - start) / ch;
 
@@ -603,7 +636,9 @@ size_t ResamplerT<S>::run(size_t limitFrames, std::vector<S> & out) {
             const double frac = m_frac;
 
             if (produced == capacity) {
+                if (capacity >= maxOut) { done = true; break; }
                 capacity = capacity * 2 + 1024;
+                if (capacity > maxOut) capacity = maxOut;
                 out.resize(start + capacity * ch);
             }
             const size_t oi = start + produced * ch;

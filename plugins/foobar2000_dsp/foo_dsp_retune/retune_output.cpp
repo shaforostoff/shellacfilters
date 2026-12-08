@@ -242,7 +242,9 @@ protected:
         m_capacity = (size_t)ceil(m_bufferSeconds * (double)m_rate);
         const Params p = currentParams();
         m_setting = retune::ratioOfPercent(p.percent);
-        m_rs.configure(m_channels, (double)m_rate, m_setting);
+        // The queue holds the music at a standstill, not the resampler: it is
+        // fed in proportion to the speed and not at all when stopped.
+        m_rs.configure(m_channels, (double)m_rate, m_setting, 0.0);
         m_in.clear(); m_inPos = 0;
         m_pend.clear(); m_pendPos = 0;
         m_eos = false; m_drained = false; m_innerForced = false;

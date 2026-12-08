@@ -120,12 +120,37 @@ public:
     //! 90 dB down: flat to 19 kHz, -0.2 dB at 20.
     enum { kZeros = 32 };
 
+    //! The largest chunk configure() sizes for. A bigger one is still taken,
+    //! but grows the buffers on the audio thread, once.
+    enum { kMaxBlock = 8192 };
+
+    //! The most output one process() call makes, in frames, plus twice the
+    //! chunk; what more the input held would make comes out of the calls
+    //! after. Four blocks: a block at -20 % makes 1.25 of one, so in steady
+    //! running it never binds.
+    enum { kMaxOut = 4 * kMaxBlock };
+
+    //! Input held at a standstill that configure() makes room for by default,
+    //! in seconds: foobar2000's output buffer, 1 s unless changed, plus what a
+    //! stop's slow tail leaves held. Past it the buffer grows, once.
+    static constexpr double kHoldSeconds = 3.0;
+    //! Stopped, input past this much is let go rather than held.
+    static constexpr double kMaxHoldSeconds = 20.0;
+
     ResamplerT();
 
+    //! Gives `out` room for what one process() or drain() of up to kMaxBlock
+    //! frames can append, at any ratio and through any ramp, so a caller that
+    //! clears it for every chunk never makes it grow. Allocates: call it at
+    //! configure time.
+    void reserveOutput(std::vector<Sample> & out) const;
+
     //! Sets the format and starts empty, at `ratio` already rather than
-    //! gliding to it. Allocates; everything after it does not, bar the
-    //! buffers growing to the largest chunk they have been handed.
-    void configure(unsigned channels, double sampleRate, double ratio);
+    //! gliding to it. Allocates; everything after it does not, bar a chunk
+    //! over kMaxBlock or a standstill holding more than `holdSeconds` of input
+    //! (at most kMaxHoldSeconds), each of which grows the buffer once.
+    void configure(unsigned channels, double sampleRate, double ratio,
+                   double holdSeconds = kHoldSeconds);
 
     //! The ratio to glide to.
     void setRatio(double ratio);
@@ -148,7 +173,7 @@ public:
     //! takes only the rest of that time. The level follows the speed as a
     //! cartridge's does, relative to `fullSpeed`: half speed, half level. At 0
     //! the resampler is stopped: it makes nothing and holds whatever input it
-    //! is handed, up to 20 s of it, until a start plays it out.
+    //! is handed, up to kMaxHoldSeconds of it, until a start plays it out.
     void rampTo(double ratio, double seconds, double fullSpeed);
 
     //! A seek that lands part way through a stop being cancelled: forgets the
@@ -168,8 +193,9 @@ public:
     //! Input frames handed in since the last configure or reset.
     double fed() const { return (double)(m_dropped + m_frames) - (double)m_hwMax; }
 
-    //! `frames` interleaved frames in; whatever output they complete is
-    //! appended to `out`, interleaved. Returns the frames appended.
+    //! `frames` interleaved frames in; whatever output they complete, up to
+    //! kMaxOut + 2 `frames` frames, is appended to `out`, interleaved. Returns the frames
+    //! appended.
     size_t process(const Sample * in, size_t frames, std::vector<Sample> & out);
 
     //! End of the stream: emits what is still held, up to the last input
@@ -187,7 +213,7 @@ public:
     static int maxHalfWidth();
 
 private:
-    size_t run(size_t limitFrames, std::vector<Sample> & out);
+    size_t run(size_t limitFrames, size_t maxOut, std::vector<Sample> & out);
     void   discardConsumed();
 
     unsigned           m_channels;

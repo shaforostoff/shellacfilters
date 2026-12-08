@@ -208,6 +208,8 @@ uint32_t command() { return g_cmd.load(std::memory_order_acquire); }
 
 void reportStopped(uint32_t seq) { g_stoppedSeq.store(seq, std::memory_order_release); }
 
+double outputBufferSeconds() { return bufferSeconds(); }
+
 void logReset(const void * owner, double rate) {
     std::lock_guard<std::mutex> lock(g_logLock);
     g_logOwner = owner;

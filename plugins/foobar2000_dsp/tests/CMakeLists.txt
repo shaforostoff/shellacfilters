@@ -45,6 +45,8 @@
 #   retune_verify      - the varispeed resampler: bit-exact at 0 %, N / ratio
 #                        frames out, chunking-invariant, clean tones, no
 #                        aliasing, glides without a step. No SDK.
+#   retune_rt_verify   - same allocation count for the resampler, driven as
+#                        dsp_retune drives it, stop and start included. No SDK.
 #   preset_roundtrip   - every parameter survives save/load. Links the SDK, so
 #                        it needs foobar2000's shared.dll; skips if absent.
 #                        Windows only.
@@ -187,6 +189,25 @@ endif()
 
 add_test(NAME retune_verify COMMAND retune_verify)
 set_target_properties(retune_verify PROPERTIES FOLDER "tests")
+
+# The resampler on the audio thread must not touch the heap, driven the way
+# dsp_retune drives it: steady, gliding, ragged chunks, the stop and start, a
+# held standstill, seeks and the drain. No SDK.
+
+add_executable(retune_rt_verify
+    retune_rt_verify.cpp
+    "${CMAKE_CURRENT_SOURCE_DIR}/../foo_dsp_retune/retune_core.cpp"
+)
+
+target_include_directories(retune_rt_verify PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/../foo_dsp_retune")
+
+if(MSVC)
+    target_compile_options(retune_rt_verify PRIVATE /W4)
+endif()
+
+add_test(NAME retune_rt_verify COMMAND retune_rt_verify)
+set_target_properties(retune_rt_verify PROPERTIES FOLDER "tests")
 
 # ---------------------------------------------------------------------------
 # Room calibration for the Reverb cut band, against synthetic rooms: the

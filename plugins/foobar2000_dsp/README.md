@@ -3727,6 +3727,22 @@ starts again with every input frame played and no click, and that a stop
 cancelled part way turns round without ever stopping; and that stereo, three and six channels match mono channel for
 channel. `smoke_retune` drives the real DLL and its dialog.
 
+**`retune_rt_verify`** counts heap allocations on the processing path and
+requires zero, driving the resampler the way the DSP does: one output vector
+kept for the life of the DSP, input paced by output as foobar2000 feeds it. It
+covers the first chunk of a format, a glide across the whole range, ragged
+chunks, one frame at a time, an 8 s stop with the buffer held at a standstill,
+the start both ways (the seek above 0.3 s of buffer, playing it all out below),
+a stop turned round, seeks, the drain, a 10 s buffer, and the position log, in
+float and double, mono to six channels, 44.1 to 192 kHz. Two things still
+allocate, and are asserted to: a chunk larger than `kMaxBlock` and the
+standstill's room together, and a standstill held past that room; each grows
+once and is then quiet. The room is foobar2000's output buffer plus 2 s, 3 s at
+least, sized when the format is set. One process() call makes at most
+`kMaxOut` frames (four blocks, plus twice the chunk), so neither the slow tail
+of a stop nor the start that plays a standstill out makes seconds of output at
+once; what is left comes out with the chunks after.
+
 ## Performance
 
 `decrackle_verify` reports this, best of five passes over 30 s of 44.1 kHz
@@ -4168,6 +4184,7 @@ tests/
   declick_vst_verify.cpp          the WinVST port vs. the core it shares
   dehum_verify.cpp                FFT, notch, tracker and detector vs. references
   dehum_rt_verify.cpp             ditto for the dehummer's audio thread
+  retune_rt_verify.cpp            ditto for the resampler, stop and start included
   dehum_vst_verify.cpp            the WinVST dehummer vs. the core it shares
   paraeq_vst_verify.cpp           the WinVST equaliser vs. the core it shares
   declick_au_verify.cpp           the MacAU declicker vs. the core it shares
