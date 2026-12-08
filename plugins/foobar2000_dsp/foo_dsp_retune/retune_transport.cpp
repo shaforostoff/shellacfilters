@@ -12,7 +12,6 @@
 
 #include <atomic>
 #include <chrono>
-#include <mutex>
 #include <vector>
 
 #ifndef _WIN32
@@ -26,21 +25,14 @@ namespace {
 std::atomic<uint32_t> g_cmd(0);
 std::atomic<uint32_t> g_stoppedSeq(0xFFFFFFFFu);
 
-// The log and the pending resume: written on the audio thread a chunk at a
-// time, read on the main thread at a press. Never held for longer than a copy.
-std::mutex          g_logLock;
-retune::PositionLog g_log;
-const void *        g_logOwner = nullptr;
-double              g_logRate = 0.0;
-double              g_logFed = 0.0;
-double              g_logLatency = 0.0;
-
-bool     g_resumePending = false;
-uint32_t g_resumeSeq = 0;
-double   g_resumeSpeed = 0.0;
-double   g_resumeUntil = 0.0;   //!< a seek that never flushed is forgotten
+// The log: written on the audio thread a chunk at a time, read on the main
+// thread at a press. The resume: posted on the main thread, taken by the DSP's
+// flush. Both lock-free; the audio thread never waits on the main thread.
+retune::SharedLog  g_log;
+retune::ResumeSlot g_resume;
 
 // Main thread only from here down.
+retune::PositionLog g_logCopy;   //!< what a press reads the log into
 bool   g_stopping = false;
 bool   g_pausedByUs = false;
 double g_standstillAt = -1.0;   //!< when the DSP reported it, steady seconds
@@ -147,17 +139,11 @@ bool flushedStart() {
 
     double seekTo = 0.0, speed = 0.0;
     const uint32_t seq = seqOf(g_cmd.load()) + 1;   // the start issue() is about to make
-    {
-        std::lock_guard<std::mutex> lock(g_logLock);
-        if (g_logOwner == nullptr) return false;
-        if (!retune::cancelPoint(g_log, g_logRate, g_logFed, g_logLatency,
-                                 reported, buffer, seekTo, speed))
-            return false;
-        g_resumePending = true;
-        g_resumeSeq = seq;
-        g_resumeSpeed = speed;
-        g_resumeUntil = now() + 3.0;
-    }
+    double rate = 0.0, fed = 0.0, latency = 0.0;
+    if (!g_log.snapshot(g_logCopy, rate, fed, latency)) return false;
+    if (!retune::cancelPoint(g_logCopy, rate, fed, latency, reported, buffer, seekTo, speed))
+        return false;
+    g_resume.post(seq, speed, now() + 3.0);
     issue(false);
     pc->playback_seek(seekTo);
     return true;
@@ -179,20 +165,15 @@ void startFromStandstill() {
         if (!pc->playback_can_seek()) { pc->pause(false); return; }
         const double reported = pc->playback_get_position();
         seekTo = reported;
-        std::lock_guard<std::mutex> lock(g_logLock);
         double heard = reported, speed = 0.0;
-        if (g_logOwner != nullptr
-            && retune::cancelPoint(g_log, g_logRate, g_logFed, g_logLatency,
+        double rate = 0.0, fed = 0.0, latency = 0.0;
+        if (g_log.snapshot(g_logCopy, rate, fed, latency)
+            && retune::cancelPoint(g_logCopy, rate, fed, latency,
                                    reported, bufferSeconds(), heard, speed))
             seekTo = heard;
     }
-    {
-        std::lock_guard<std::mutex> lock(g_logLock);
-        g_resumePending = true;
-        g_resumeSeq = seqOf(g_cmd.load()) + 1;
-        g_resumeSpeed = 0.0;
-        g_resumeUntil = now() + 10.0;   // a stream can take a while to open
-    }
+    // A stream can take a while to open.
+    g_resume.post(seqOf(g_cmd.load()) + 1, 0.0, now() + 10.0);
     issue(false);
     if (paused) {
         if (!output) pc->playback_seek(seekTo);
@@ -210,38 +191,17 @@ void reportStopped(uint32_t seq) { g_stoppedSeq.store(seq, std::memory_order_rel
 
 double outputBufferSeconds() { return bufferSeconds(); }
 
-void logReset(const void * owner, double rate) {
-    std::lock_guard<std::mutex> lock(g_logLock);
-    g_logOwner = owner;
-    g_logRate = rate;
-    g_logFed = 0.0;
-    g_logLatency = 0.0;
-    g_log.clear();
-}
+void logReset(const void * owner, double rate) { g_log.reset(owner, rate); }
 
 void logChunk(const void * owner, double out, double src, double speed,
               double fed, double latencySeconds) {
-    std::lock_guard<std::mutex> lock(g_logLock);
-    if (owner != g_logOwner) return;
-    g_log.add(out, src, speed);
-    g_logFed = fed;
-    g_logLatency = latencySeconds;
+    g_log.add(owner, out, src, speed, fed, latencySeconds);
 }
 
-void logGone(const void * owner) {
-    std::lock_guard<std::mutex> lock(g_logLock);
-    if (owner != g_logOwner) return;
-    g_logOwner = nullptr;
-    g_log.clear();
-}
+void logGone(const void * owner) { g_log.gone(owner); }
 
 bool takeResume(double & speed) {
-    std::lock_guard<std::mutex> lock(g_logLock);
-    if (!g_resumePending) return false;
-    g_resumePending = false;
-    if (g_resumeSeq != seqOf(g_cmd.load()) || now() > g_resumeUntil) return false;
-    speed = g_resumeSpeed;
-    return true;
+    return g_resume.take(seqOf(g_cmd.load()), now(), speed);
 }
 
 bool stopping() {

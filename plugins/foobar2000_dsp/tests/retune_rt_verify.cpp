@@ -355,6 +355,41 @@ void positionLog() {
     const bool found = log.at((PositionLog::kCapacity * 3 - 10) * 512.0 + 100.0, src, speed);
     requireQuiet("add() past capacity, three times round; at()");
     check(found, "... and it still answers");
+
+    printf("\nthe transport's shared log and resume\n");
+    static SharedLog shared;
+    int dsp = 0;
+    arm();
+    shared.reset(&dsp, 44100.0);
+    for (int i = 0; i < SharedLog::kCapacity * 3; ++i)
+        shared.add(&dsp, i * 512.0, i * 500.0, 0.98, i * 500.0 + 40.0, 0.5);
+    shared.gone(&dsp);
+    shared.reset(&dsp, 48000.0);
+    shared.add(&dsp, 512.0, 500.0, 1.0, 540.0, 0.5);
+    requireQuiet("reset(), add() three times round, gone(): the audio side");
+    double rate = 0.0, fed = 0.0, lat = 0.0;
+    arm();
+    const bool copied = shared.snapshot(log, rate, fed, lat);
+    requireQuiet("snapshot() into a log sized beforehand");
+    check(copied && rate == 48000.0 && log.size() == 1, "... and it copies");
+    ResumeSlot slot;
+    slot.post(3, 0.4, 10.0);
+    double sp = 0.0;
+    arm();
+    const bool took = slot.take(3, 1.0, sp);
+    requireQuiet("ResumeSlot::take(), the flush's side");
+    check(took && fabs(sp - 0.4) < 1e-6, "... and it takes");
+
+    Mailbox<Params> box(Params::defaults());
+    Params p = Params::defaults();
+    p.percent = 3.0f;
+    Params got;
+    arm();
+    box.post(p);
+    const bool fresh = box.take(got);
+    const bool again = box.take(got);
+    requireQuiet("Mailbox<Params> post() and take(): the settings");
+    check(fresh && !again && got.percent == 3.0f, "... and they arrive");
 }
 
 } // anonymous namespace

@@ -806,6 +806,149 @@ bool cancelPoint(const PositionLog & log, double rate, double fed, double latenc
     return true;
 }
 
+// ---------------------------------------------------------------------------
+// The shared log: a sequence lock over relaxed atomics (Boehm, "Can seqlocks
+// get along with programming language memory models?", 2012), so that a copy
+// torn by a write is detected and nothing is a data race.
+
+static_assert(std::atomic<double>::is_always_lock_free, "the log needs lock-free doubles");
+static_assert(std::atomic<uint64_t>::is_always_lock_free, "the resume needs a lock-free word");
+static_assert(std::atomic<size_t>::is_always_lock_free, "the log needs lock-free counts");
+
+namespace {
+const std::memory_order rlx = std::memory_order_relaxed;
+}
+
+SharedLog::SharedLog()
+    : m_seq(0), m_writing(false), m_owner(nullptr), m_rate(0.0), m_fed(0.0), m_latency(0.0),
+      m_head(0), m_count(0), m_retries(0)
+{
+    for (Slot & s : m_ring) {
+        s.out.store(0.0, rlx); s.src.store(0.0, rlx); s.speed.store(0.0, rlx);
+    }
+}
+
+bool SharedLog::enter(bool wait) {
+    while (m_writing.exchange(true, std::memory_order_acquire)) {
+        if (!wait) return false;
+        // Another DSP is a few stores into a write of its own.
+    }
+    return true;
+}
+
+void SharedLog::beginWrite() {
+    m_seq.store(m_seq.load(rlx) + 1, rlx);
+    std::atomic_thread_fence(std::memory_order_release);
+}
+
+void SharedLog::endWrite() {
+    m_seq.store(m_seq.load(rlx) + 1, std::memory_order_release);
+}
+
+void SharedLog::reset(const void * owner, double rate) {
+    enter(true);
+    beginWrite();
+    m_owner.store(owner, rlx);
+    m_rate.store(rate, rlx);
+    m_fed.store(0.0, rlx);
+    m_latency.store(0.0, rlx);
+    m_head.store(0, rlx);
+    m_count.store(0, rlx);
+    endWrite();
+    leave();
+}
+
+void SharedLog::add(const void * owner, double out, double src, double speed,
+                    double fed, double latencySeconds) {
+    if (m_owner.load(rlx) != owner) return;   // the usual case for a second DSP: no flag
+    if (!enter(false)) return;
+    if (m_owner.load(rlx) != owner) { leave(); return; }
+    beginWrite();
+    // As PositionLog::add: a point at the same `out` replaces the last, one
+    // before it is ignored; the counts are taken either way.
+    const size_t head = m_head.load(rlx), count = m_count.load(rlx);
+    bool append = true;
+    if (count) {
+        Slot & prev = m_ring[(head + kCapacity - 1) % kCapacity];
+        const double po = prev.out.load(rlx);
+        if (out < po) append = false;
+        else if (out == po) {
+            prev.src.store(src, rlx);
+            prev.speed.store(speed, rlx);
+            append = false;
+        }
+    }
+    if (append) {
+        Slot & p = m_ring[head];
+        p.out.store(out, rlx); p.src.store(src, rlx); p.speed.store(speed, rlx);
+        m_head.store((head + 1) % kCapacity, rlx);
+        if (count < (size_t)kCapacity) m_count.store(count + 1, rlx);
+    }
+    m_fed.store(fed, rlx);
+    m_latency.store(latencySeconds, rlx);
+    endWrite();
+    leave();
+}
+
+void SharedLog::gone(const void * owner) {
+    enter(true);
+    if (m_owner.load(rlx) == owner) {
+        beginWrite();
+        m_owner.store(nullptr, rlx);
+        m_count.store(0, rlx);
+        endWrite();
+    }
+    leave();
+}
+
+bool SharedLog::snapshot(PositionLog & log, double & rate, double & fed,
+                         double & latencySeconds, int tries) const {
+    for (int t = 0; t < tries; ++t) {
+        const uint32_t s1 = m_seq.load(std::memory_order_acquire);
+        if (s1 & 1u) { m_retries.fetch_add(1, rlx); continue; }
+        const bool owned = m_owner.load(rlx) != nullptr;
+        const double r = m_rate.load(rlx), f = m_fed.load(rlx), l = m_latency.load(rlx);
+        size_t head = m_head.load(rlx), count = m_count.load(rlx);
+        if (head >= (size_t)kCapacity) head = 0;              // torn: caught below
+        if (count > (size_t)kCapacity) count = kCapacity;
+        log.clear();
+        for (size_t i = 0; i < count; ++i) {
+            const Slot & p = m_ring[(head + kCapacity - count + i) % kCapacity];
+            log.add(p.out.load(rlx), p.src.load(rlx), p.speed.load(rlx));
+        }
+        std::atomic_thread_fence(std::memory_order_acquire);
+        if (m_seq.load(rlx) != s1) { m_retries.fetch_add(1, rlx); continue; }
+        if (!owned) { log.clear(); return false; }
+        rate = r; fed = f; latencySeconds = l;
+        return true;
+    }
+    log.clear();
+    return false;
+}
+
+// ---------------------------------------------------------------------------
+
+void ResumeSlot::post(uint32_t seq, double speed, double until) {
+    const float sp = (float)speed;
+    uint32_t bits;
+    memcpy(&bits, &sp, sizeof bits);
+    const uint64_t word = (1ull << 63) | ((uint64_t)(seq & 0x7FFFFFFFu) << 32) | bits;
+    m_until.store(until, rlx);
+    m_word.store(word, std::memory_order_release);
+}
+
+bool ResumeSlot::take(uint32_t currentSeq, double now, double & speed) {
+    const uint64_t word = m_word.exchange(0, std::memory_order_acq_rel);
+    if (word == 0) return false;
+    if ((uint32_t)(word >> 32 & 0x7FFFFFFFu) != (currentSeq & 0x7FFFFFFFu)) return false;
+    if (now > m_until.load(rlx)) return false;
+    const uint32_t bits = (uint32_t)word;
+    float sp;
+    memcpy(&sp, &bits, sizeof sp);
+    speed = (double)sp;
+    return true;
+}
+
 template class ResamplerT<float>;
 template class ResamplerT<double>;
 

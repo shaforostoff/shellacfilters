@@ -23,11 +23,13 @@
 
 #include "retune_core.h"
 
+#include <atomic>
 #include <chrono>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string>
+#include <thread>
 #include <vector>
 
 using retune::Resampler;
@@ -42,6 +44,188 @@ void check(bool ok, const char * what) {
 }
 
 const double kPi = 3.14159265358979323846;
+
+//! The transport's lock-free log and resume, single-threaded and then with a
+//! writer on each of two threads, as a converter beside playback would be,
+//! against a reader copying it out as fast as it can.
+void sharedLog() {
+    using retune::SharedLog;
+    using retune::PositionLog;
+    using retune::LogPoint;
+    static SharedLog shared;   // 96 kB: not on the stack
+    PositionLog copy;
+    double rate = 0, fed = 0, lat = 0;
+    int a = 0, b = 0;   // two DSPs, by address
+
+    {
+        const bool none = !shared.snapshot(copy, rate, fed, lat);
+        shared.reset(&a, 48000.0);
+        for (int i = 1; i <= 5000; ++i) shared.add(&a, i * 10.0, i * 9.0, 0.9, i * 9.0 + 5, 0.01);
+        shared.add(&a, 50000.0, 1.0, 0.5, 7.0, 0.02);    // same out: replaces the last
+        shared.add(&a, 40000.0, 1.0, 0.5, 8.0, 0.03);    // backwards: ignored, counts taken
+        shared.add(&b, 60000.0, 1.0, 0.5, 9.0, 0.04);    // not the owner: ignored altogether
+        LogPoint last = { 0, 0, 0 };
+        const bool ok = shared.snapshot(copy, rate, fed, lat) && copy.last(last);
+        check(none && ok && rate == 48000.0 && fed == 8.0 && lat == 0.03
+              && copy.size() == (size_t)SharedLog::kCapacity
+              && last.out == 50000.0 && last.src == 1.0 && last.speed == 0.5,
+              "shared log: as PositionLog, the newest 4096, the owner's points only");
+        shared.gone(&b);
+        const bool kept = shared.snapshot(copy, rate, fed, lat);
+        shared.gone(&a);
+        check(kept && !shared.snapshot(copy, rate, fed, lat),
+              "shared log: gone() by the owner empties it, by another does nothing");
+    }
+    {
+        retune::ResumeSlot slot;
+        double sp = -1;
+        const bool empty = !slot.take(5, 0.0, sp);
+        slot.post(6, 0.25, 10.0);
+        const bool taken = slot.take(6, 9.0, sp) && sp == 0.25 && !slot.take(6, 9.0, sp);
+        slot.post(7, 0.5, 10.0);
+        const bool wrongSeq = !slot.take(8, 1.0, sp) && !slot.take(7, 1.0, sp);
+        slot.post(9, 0.5, 10.0);
+        const bool late = !slot.take(9, 10.5, sp);
+        slot.post(0x80000003u, 0.0, 10.0);   // a sequence past 31 bits wraps with the command's
+        const bool wraps = slot.take(0x80000003u, 1.0, sp) && sp == 0.0;
+        check(empty && taken && wrongSeq && late && wraps,
+              "resume: taken once, only for its command, only in time");
+    }
+
+    // Two writers taking the log from each other, as two DSPs on two threads
+    // do, and a reader. Every point a writer adds says who wrote it and at what
+    // rate, so a copy that mixed two writes, or two owners, shows.
+    {
+        std::atomic<bool> stop(false);
+        std::atomic<long> written(0);
+        auto writer = [&](int * me, double myRate, double tag) {
+            double out = 0;
+            for (int n = 0; !stop.load(); ++n) {
+                if (n % 2000 == 0) { shared.reset(me, myRate); out = 0; }
+                out += 512;
+                shared.add(me, out, out * tag, tag, out * tag + 1.0, tag / 100.0);
+                ++written;
+                if (n % 64 == 0) std::this_thread::yield();
+            }
+            shared.gone(me);
+        };
+        std::thread wa(writer, &a, 44100.0, 0.5);
+        std::thread wb(writer, &b, 96000.0, 0.25);
+
+        long copies = 0, bad = 0, empty = 0;
+        const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(1500);
+        while (std::chrono::steady_clock::now() < until) {
+            if (!shared.snapshot(copy, rate, fed, lat, 1000)) { ++empty; continue; }
+            ++copies;
+            const double tag = rate == 44100.0 ? 0.5 : rate == 96000.0 ? 0.25 : -1.0;
+            if (copy.size() == 0) {
+                // Just reset, before its first point: the counts start again too.
+                if (!(tag > 0 && fed == 0.0 && lat == 0.0)) ++bad;
+                continue;
+            }
+            LogPoint last = { 0, 0, 0 };
+            bool ok = tag > 0 && copy.last(last) && lat == tag / 100.0;
+            if (ok) ok = fed == last.out * tag + 1.0;
+            if (ok) {
+                // Contiguous: 512 apart, each point its writer's own.
+                double src = 0, sp = 0;
+                ok = copy.at(last.out - 512.0 * (double)(copy.size() - 1), src, sp);
+                for (size_t i = 0; ok && i < copy.size(); ++i) {
+                    const double o = last.out - 512.0 * (double)i;
+                    ok = copy.at(o, src, sp) && src == o * tag && sp == tag;
+                }
+            }
+            if (!ok) ++bad;
+        }
+        stop = true;
+        wa.join();
+        wb.join();
+        char what[200];
+        snprintf(what, sizeof(what),
+                 "shared log, two writers and a reader: every copy whole (%ld copies, %ld points written, %u retries)",
+                 copies, written.load(), shared.retries());
+        check(bad == 0 && copies > 100, what);
+    }
+
+    // The DSP's settings: apply_preset posting on one thread, on_chunk taking
+    // on another. Every field of a post says which post it is, so a value
+    // half old and half new shows, and so does one older than the last seen.
+    {
+        retune::Params p0 = retune::Params::defaults();
+        retune::Mailbox<retune::Params> box(p0);
+        retune::Params got;
+        const bool first = !box.take(got) && got == p0;
+        retune::Params p1 = p0; p1.percent = 2.5f;
+        box.post(p1);
+        retune::Params p2 = p0; p2.percent = -1.0f;
+        box.post(p2);
+        const bool newest = box.take(got) && got == p2 && !box.take(got) && got == p2;
+        check(first && newest, "mailbox: the newest post, fresh once, then the same again");
+
+        std::atomic<bool> stop(false);
+        std::atomic<long> takes(0), bad(0);
+        const int kPosts = 3000000;
+        std::thread reader([&] {
+            float lastSeen = -1.0f;
+            retune::Params v;
+            while (!stop.load()) {
+                if (!box.take(v)) continue;
+                ++takes;
+                const float n = v.stopSeconds;
+                if (v.percent != n * 0.5f || v.startSeconds != n + 1.0f
+                    || v.fromTags != (((int)n & 1) != 0) || n <= lastSeen)
+                    ++bad;
+                lastSeen = n;
+            }
+        });
+        for (int i = 0; i < kPosts; ++i) {
+            retune::Params v;
+            v.stopSeconds = (float)i;
+            v.percent = (float)i * 0.5f;
+            v.startSeconds = (float)i + 1.0f;
+            v.fromTags = (i & 1) != 0;
+            box.post(v);
+        }
+        stop = true;
+        reader.join();
+        retune::Params last;
+        box.take(last);
+        char what[160];
+        snprintf(what, sizeof(what),
+                 "mailbox, posted against a reader: every take whole, in order, the last arrives (%ld takes)",
+                 takes.load());
+        check(bad.load() == 0 && takes.load() > 0 && last.stopSeconds == (float)(kPosts - 1), what);
+    }
+
+    // A press posting resumes while a flush takes them: what is taken is
+    // always a whole post, its speed the one posted with its command.
+    {
+        retune::ResumeSlot slot;
+        std::atomic<bool> stop(false);
+        std::atomic<long> takes(0), bad(0);
+        std::thread taker([&] {
+            while (!stop.load()) {
+                double sp = 0;
+                for (uint32_t s = 1; s < 64; ++s) {
+                    if (slot.take(s, 0.0, sp)) {
+                        ++takes;
+                        if (sp != (double)(float)(s * 0.015625)) ++bad;
+                    }
+                }
+            }
+        });
+        for (int i = 0; i < 2000000; ++i) {
+            const uint32_t s = 1 + (uint32_t)(i % 63);
+            slot.post(s, s * 0.015625, 1.0);
+        }
+        stop = true;
+        taker.join();
+        char what[160];
+        snprintf(what, sizeof(what), "resume, posted against a taker: every take whole (%ld takes)",
+                 takes.load());
+        check(bad.load() == 0 && takes.load() > 0, what);
+    }
+}
 
 std::vector<float> sine(size_t frames, unsigned ch, double freq, double rate, double amp = 0.5) {
     std::vector<float> v(frames * ch);
@@ -571,6 +755,7 @@ int main() {
         check(!retune::cancelPoint(empty, rate, 0, 0, 5.0, B, seek, speed),
               "nothing logged: no seek, the plain cancel instead");
     }
+    sharedLog();
     {
         const double rate = 44100;
         const std::vector<float> in = sine(44100 * 2, 1, 440, rate);

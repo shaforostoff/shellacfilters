@@ -35,7 +35,9 @@
 #ifndef FOO_DSP_RETUNE_CORE_H
 #define FOO_DSP_RETUNE_CORE_H
 
+#include <atomic>
 #include <stddef.h>
+#include <stdint.h>
 #include <vector>
 
 namespace retune {
@@ -299,6 +301,113 @@ private:
 bool cancelPoint(const PositionLog & log, double rate, double fed, double latencySeconds,
                  double reportedSeconds, double bufferSeconds,
                  double & seekSeconds, double & speed);
+
+//! The log as the transport shares it: written by the DSP on the audio thread
+//! a chunk at a time, read on the main thread at a press. No lock: a write is
+//! a few relaxed atomic stores between two counts of a sequence number, and
+//! never waits, allocates or calls the system; a read copies the whole log out
+//! and tries again if a write landed meanwhile.
+//!
+//! The last DSP to reset() owns it and the others' add() is ignored. Two DSPs
+//! writing at once - a converter running the chain on another thread - are
+//! kept apart by a flag: an add() that finds another write under way drops
+//! its point rather than wait; reset() and gone(), once per format or seek,
+//! wait the few stores it takes.
+class SharedLog {
+public:
+    enum { kCapacity = PositionLog::kCapacity };
+
+    SharedLog();
+
+    // -- the audio thread --
+    void reset(const void * owner, double rate);
+    void add(const void * owner, double out, double src, double speed,
+             double fed, double latencySeconds);
+    void gone(const void * owner);
+
+    // -- the main thread --
+    //! A consistent copy into `log` (sized already: no allocation), with the
+    //! rate and the DSP's counts as of its last point. False with no owner,
+    //! or if a write landed during each of `tries` copies.
+    bool snapshot(PositionLog & log, double & rate, double & fed, double & latencySeconds,
+                  int tries = 16) const;
+
+    //! Snapshots that a write spoiled, since construction.
+    unsigned retries() const { return m_retries.load(std::memory_order_relaxed); }
+
+private:
+    bool enter(bool wait);
+    void leave() { m_writing.store(false, std::memory_order_release); }
+    void beginWrite();
+    void endWrite();
+
+    struct Slot { std::atomic<double> out, src, speed; };
+    Slot                      m_ring[kCapacity];
+    std::atomic<uint32_t>     m_seq;       //!< odd while a write is under way
+    std::atomic<bool>         m_writing;   //!< one writer at a time
+    std::atomic<const void *> m_owner;
+    std::atomic<double>       m_rate, m_fed, m_latency;
+    std::atomic<size_t>       m_head, m_count;
+    mutable std::atomic<unsigned> m_retries;
+};
+
+//! The newest value one thread posts for another to pick up: a triple buffer,
+//! so neither side takes a lock or waits, and the reader never sees a value
+//! half written. One writer at a time and one reader; a caller with several
+//! writers serialises them on its own side. For the DSP's settings, which
+//! apply_preset posts from the main thread and on_chunk takes.
+template <typename T>
+class Mailbox {
+public:
+    explicit Mailbox(const T & v = T()) : m_middle(1u), m_back(2u), m_front(0u) {
+        m_slot[0] = m_slot[1] = m_slot[2] = v;
+    }
+
+    //! The writer's side: `v` becomes the newest.
+    void post(const T & v) {
+        m_slot[m_back] = v;
+        m_back = m_middle.exchange(m_back | kFresh, std::memory_order_acq_rel) & kIndex;
+    }
+
+    //! The reader's side: the newest value in `out`, and true if it arrived
+    //! since the last take().
+    bool take(T & out) {
+        bool fresh = false;
+        if (m_middle.load(std::memory_order_relaxed) & kFresh) {
+            m_front = m_middle.exchange(m_front, std::memory_order_acq_rel) & kIndex;
+            fresh = true;
+        }
+        out = m_slot[m_front];
+        return fresh;
+    }
+
+private:
+    enum : unsigned { kIndex = 3u, kFresh = 4u };
+    T                     m_slot[3];
+    std::atomic<unsigned> m_middle;   //!< the slot between, and whether it is newer than the front
+    unsigned              m_back;     //!< the writer's
+    unsigned              m_front;    //!< the reader's
+};
+
+//! The hand-off from a press on the main thread to the DSP's flush that its
+//! seek causes: which command it is for, the speed to spin up from, and until
+//! when it holds. One atomic word: post() stores it, take() exchanges it.
+class ResumeSlot {
+public:
+    ResumeSlot() : m_word(0), m_until(0.0) {}
+
+    //! The main thread: a start for command `seq` from `speed`, good until
+    //! `until` (steady seconds). Replaces any not yet taken.
+    void post(uint32_t seq, double speed, double until);
+
+    //! The audio thread: true once per post, with its speed, if it is for
+    //! `currentSeq` and `now` is not past its time. Taken either way.
+    bool take(uint32_t currentSeq, double now, double & speed);
+
+private:
+    std::atomic<uint64_t> m_word;   //!< valid bit, 31 bits of seq, the speed as a float; 0 for none
+    std::atomic<double>   m_until;
+};
 
 // ---------------------------------------------------------------------------
 // Onto a key

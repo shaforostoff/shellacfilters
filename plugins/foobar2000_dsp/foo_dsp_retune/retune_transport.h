@@ -57,7 +57,8 @@ void reportStopped(uint32_t seq);
 //! when it starts counting afresh (a format, a seek), after every chunk how
 //! much output it has made, from where in the input and at what speed, and
 //! when it goes. `owner` is the DSP instance; the last to start counting owns
-//! the log.
+//! the log. No lock and no allocation (retune::SharedLog): the press on the
+//! main thread copies the log out and never holds up the audio thread.
 void logReset(const void * owner, double rate);
 void logChunk(const void * owner, double out, double src, double speed,
               double fed, double latencySeconds);
@@ -65,6 +66,7 @@ void logGone(const void * owner);
 
 //! Called from the DSP's flush: true, with the speed to spin up from, when
 //! the flush is the seek of a flushed cancel rather than one of the user's.
+//! One atomic exchange (retune::ResumeSlot).
 bool takeResume(double & speed);
 
 //! foobar2000's output buffer, Preferences / Output, in seconds (0.05..10).

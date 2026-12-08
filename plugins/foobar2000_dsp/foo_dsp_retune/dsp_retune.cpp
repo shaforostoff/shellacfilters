@@ -28,7 +28,8 @@
  *
  *  A new setting arrives through apply_preset and glides in, so dragging the
  *  control in the main window bends the pitch the way a hand on the platter
- *  would rather than switching it.
+ *  would rather than switching it. It crosses from the main thread through a
+ *  retune::Mailbox: no lock on the playback side, nor anywhere on it.
  *
  *  The stop button (retune_transport.h) is a small state machine on top:
  *
@@ -76,8 +77,10 @@ enum State { kRunning, kRampingDown, kStopped, kRampingUp };
 
 class dsp_retune : public dsp_impl_base_t<dsp_v3> {
 public:
-    dsp_retune(const dsp_preset & in) {
-        m_pending = retune_preset::parse(in);
+    dsp_retune(const dsp_preset & in)
+        : m_pending(retune_preset::parse(in))
+    {
+        m_pending.take(m_params);
         m_track = retune_preset::lastTrack();
         // Presses from before this instance existed are not its business.
         m_seen = retune_transport::seqOf(retune_transport::command());
@@ -117,9 +120,10 @@ public:
     bool apply_preset(const dsp_preset & preset) override {
         if (preset.get_owner() != g_get_guid()) return false;
         const Params p = retune_preset::parse(preset);
-        std::lock_guard<std::mutex> lock(m_lock);
-        m_pending = p;
-        m_newTrack = false;
+        // Writers queue here, on their own side; the playback thread never
+        // touches this lock.
+        std::lock_guard<std::mutex> lock(m_postLock);
+        m_pending.post(p);
         return true;
     }
 
@@ -146,24 +150,9 @@ public:
             }
         }
 
-        // The tag is read outside the lock, from the library.
-        float start = 0.0f;
-        if (trackChanged) {
-            bool fromTags;
-            {
-                std::lock_guard<std::mutex> lock(m_lock);
-                fromTags = m_pending.fromTags;
-            }
-            start = retune_preset::startPercent(m_track, fromTags);
-        }
-
-        Params params;
-        {
-            std::lock_guard<std::mutex> lock(m_lock);
-            if (trackChanged) { m_newTrack = true; m_trackPercent = start; }
-            params = m_pending;
-            if (m_newTrack) params.percent = m_trackPercent;
-        }
+        // A setting posted since the last chunk ends a new track's own speed;
+        // a new track in this chunk starts one again.
+        const Params params = currentParams(trackChanged);
         m_setting = retune::ratioOfPercent(params.percent);
         // Nothing held yet - a seek has just been - so no glide is needed.
         if (trackChanged && m_state == kRunning && m_channels != 0 && m_rs.fed() == 0.0)
@@ -253,12 +242,7 @@ public:
             m_startSpeed = heard;
             return;
         }
-        Params params;
-        {
-            std::lock_guard<std::mutex> lock(m_lock);
-            params = m_pending;
-            if (m_newTrack) params.percent = m_trackPercent;
-        }
+        const Params params = currentParams(false);
         m_setting = retune::ratioOfPercent(params.percent);
         if (resume) {
             m_full = m_setting;
@@ -277,6 +261,20 @@ public:
     bool need_track_change_mark() override { return false; }
 
 private:
+    //! The settings as this chunk plays them: the newest posted, at the
+    //! track's own speed while a new track has had no setting since. The tag
+    //! is read from the library, once per track.
+    Params currentParams(bool trackChanged) {
+        if (m_pending.take(m_params)) m_newTrack = false;
+        if (trackChanged) {
+            m_newTrack = true;
+            m_trackPercent = retune_preset::startPercent(m_track, m_params.fromTags);
+        }
+        Params p = m_params;
+        if (m_newTrack) p.percent = m_trackPercent;
+        return p;
+    }
+
     //! Picks up a press of the stop button, if there has been one since the
     //! last look.
     void followTransport(const Params & params) {
@@ -343,9 +341,12 @@ private:
         if (c) c->set_data(m_out.data(), made, m_channels, m_rate, m_channelConfig);
     }
 
-    std::mutex m_lock;
-    Params m_pending;   //!< written by apply_preset, read by on_chunk
-    bool   m_newTrack = false;  //!< at m_trackPercent for a new track until the next preset
+    std::mutex               m_postLock;   //!< apply_preset's side only
+    retune::Mailbox<Params>  m_pending;    //!< posted by apply_preset, taken by on_chunk and flush
+
+    // The playback thread's own from here down.
+    Params m_params;                //!< the newest taken
+    bool   m_newTrack = false;      //!< at m_trackPercent for a new track until the next preset
     float  m_trackPercent = 0.0f;   //!< 0, or the RETUNE tag's speed
 
     dsp_track_t m_track;        //!< the last chunk's, to see another begin

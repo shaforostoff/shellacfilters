@@ -3743,6 +3743,17 @@ least, sized when the format is set. One process() call makes at most
 of a stop nor the start that plays a standstill out makes seconds of output at
 once; what is left comes out with the chunks after.
 
+The position log the stop button reads, and the hand-off to the flush its seek
+causes, take no lock either (`retune::SharedLog`, `retune::ResumeSlot`): the
+DSP writes a chunk's point with relaxed atomic stores between two counts of a
+sequence number, and the press copies the log out and tries again if a write
+landed meanwhile. The settings `apply_preset` sends cross in a triple buffer
+(`retune::Mailbox`), so `on_chunk` takes no lock at all. `retune_verify` runs
+two writers taking the log from each other against a reader copying it, a press
+posting against a flush taking, and settings posted against a reader that
+checks each one arrives whole and in order; `retune_rt_verify` counts the audio
+side's allocations: none.
+
 ## Performance
 
 `decrackle_verify` reports this, best of five passes over 30 s of 44.1 kHz
