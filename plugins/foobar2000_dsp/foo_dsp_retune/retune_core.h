@@ -36,6 +36,7 @@
 #define FOO_DSP_RETUNE_CORE_H
 
 #include <atomic>
+#include "mailbox.h"
 #include <stddef.h>
 #include <stdint.h>
 #include <vector>
@@ -351,43 +352,8 @@ private:
     mutable std::atomic<unsigned> m_retries;
 };
 
-//! The newest value one thread posts for another to pick up: a triple buffer,
-//! so neither side takes a lock or waits, and the reader never sees a value
-//! half written. One writer at a time and one reader; a caller with several
-//! writers serialises them on its own side. For the DSP's settings, which
-//! apply_preset posts from the main thread and on_chunk takes.
-template <typename T>
-class Mailbox {
-public:
-    explicit Mailbox(const T & v = T()) : m_middle(1u), m_back(2u), m_front(0u) {
-        m_slot[0] = m_slot[1] = m_slot[2] = v;
-    }
-
-    //! The writer's side: `v` becomes the newest.
-    void post(const T & v) {
-        m_slot[m_back] = v;
-        m_back = m_middle.exchange(m_back | kFresh, std::memory_order_acq_rel) & kIndex;
-    }
-
-    //! The reader's side: the newest value in `out`, and true if it arrived
-    //! since the last take().
-    bool take(T & out) {
-        bool fresh = false;
-        if (m_middle.load(std::memory_order_relaxed) & kFresh) {
-            m_front = m_middle.exchange(m_front, std::memory_order_acq_rel) & kIndex;
-            fresh = true;
-        }
-        out = m_slot[m_front];
-        return fresh;
-    }
-
-private:
-    enum : unsigned { kIndex = 3u, kFresh = 4u };
-    T                     m_slot[3];
-    std::atomic<unsigned> m_middle;   //!< the slot between, and whether it is newer than the front
-    unsigned              m_back;     //!< the writer's
-    unsigned              m_front;    //!< the reader's
-};
+//! See common/mailbox.h; retune uses it for its settings.
+using rt::Mailbox;
 
 //! The hand-off from a press on the main thread to the DSP's flush that its
 //! seek causes: which command it is for, the speed to spin up from, and until

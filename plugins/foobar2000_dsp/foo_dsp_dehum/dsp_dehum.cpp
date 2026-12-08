@@ -19,6 +19,8 @@
 #include "dehum_scout.h"
 #include "resource.h"
 
+#include "mailbox.h"
+
 #include <memory>
 #include <mutex>
 #include <vector>
@@ -36,8 +38,10 @@ namespace {
 class dsp_dehum : public dsp_impl_base_t<dsp_v3> {
 public:
     dsp_dehum(const dsp_preset & in) {
-        m_pending = dehum_preset::parse(in, &m_pendingBypass);
-        m_active = m_pending;
+        Settings s;
+        s.params = dehum_preset::parse(in, &s.bypass);
+        m_pending.post(s);
+        m_active = s.params;
         m_cfg.compute(m_active, 44100.0);
     }
 
@@ -73,9 +77,13 @@ public:
         if (preset.get_owner() != g_get_guid()) return false;
         bool bypass = false;
         const Params p = dehum_preset::parse(preset, &bypass);
-        std::lock_guard<std::mutex> lock(m_lock);
-        m_pending = p;
-        m_pendingBypass = bypass;
+        Settings s;
+        s.params = p;
+        s.bypass = bypass;
+        // Writers queue here, on their own side; the playback thread never
+        // touches this lock.
+        std::lock_guard<std::mutex> lock(m_postLock);
+        m_pending.post(s);
         return true;
     }
 
@@ -87,13 +95,10 @@ public:
         const t_size frames = chunk->get_sample_count();
         if (channels == 0 || rate == 0 || frames == 0) return true;
 
-        Params params;
-        bool bypass;
-        {
-            std::lock_guard<std::mutex> lock(m_lock);
-            params = m_pending;
-            bypass = m_pendingBypass;
-        }
+        Settings settings;
+        m_pending.take(settings);   // no lock: see rt::Mailbox
+        const Params params = settings.params;
+        const bool bypass = settings.bypass;
 
         const bool newTrack = updateTrack(params);
 
@@ -243,9 +248,13 @@ private:
         return true;
     }
 
-    std::mutex m_lock;
-    Params m_pending;
-    bool m_pendingBypass = false;   //!< under m_lock, like m_pending
+    //! What apply_preset hands the playback thread.
+    struct Settings {
+        Params params;
+        bool   bypass = false;
+    };
+    std::mutex             m_postLock;   //!< apply_preset's side only
+    rt::Mailbox<Settings>  m_pending;    //!< posted by apply_preset, taken by on_chunk
     Params m_active;
     bool m_bypassed = false;        //!< playback thread: the last chunk was bypassed
     Config m_cfg;

@@ -181,7 +181,8 @@ add_executable(retune_verify
 )
 
 target_include_directories(retune_verify PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/../foo_dsp_retune")
+    "${CMAKE_CURRENT_SOURCE_DIR}/../foo_dsp_retune"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../common")
 
 if(MSVC)
     target_compile_options(retune_verify PRIVATE /W4)
@@ -200,7 +201,8 @@ add_executable(retune_rt_verify
 )
 
 target_include_directories(retune_rt_verify PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/../foo_dsp_retune")
+    "${CMAKE_CURRENT_SOURCE_DIR}/../foo_dsp_retune"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../common")
 
 if(MSVC)
     target_compile_options(retune_rt_verify PRIVATE /W4)

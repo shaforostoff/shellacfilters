@@ -3748,7 +3748,8 @@ causes, take no lock either (`retune::SharedLog`, `retune::ResumeSlot`): the
 DSP writes a chunk's point with relaxed atomic stores between two counts of a
 sequence number, and the press copies the log out and tries again if a write
 landed meanwhile. The settings `apply_preset` sends cross in a triple buffer
-(`retune::Mailbox`), so `on_chunk` takes no lock at all. `retune_verify` runs
+(`rt::Mailbox`, in `common/mailbox.h`), so `on_chunk` takes no lock at all.
+Declick and Dehum take their settings through the same mailbox. `retune_verify` runs
 two writers taking the log from each other against a reader copying it, a press
 posting against a flush taking, and settings posted against a reader that
 checks each one arrives whole and in order; `retune_rt_verify` counts the audio

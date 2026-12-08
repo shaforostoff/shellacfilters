@@ -48,7 +48,8 @@ function(fb2k_component name display_name)
         add_library(${name} MODULE ${_sources})
     endif()
     target_link_libraries(${name} PRIVATE fb2k::sdk)
-    target_include_directories(${name} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_include_directories(${name} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}"
+                                               "${PROJECT_SOURCE_DIR}/common")
 
     if(WIN32)
         target_link_libraries(${name} PRIVATE comctl32)
