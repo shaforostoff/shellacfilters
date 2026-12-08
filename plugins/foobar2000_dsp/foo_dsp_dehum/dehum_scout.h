@@ -24,13 +24,7 @@
 
 #include "dehum_core.h"
 
-#include <atomic>
 #include <memory>
-#include <string>
-#include <thread>
-
-// SDK, forward declared so this header does not have to pull it in.
-namespace foobar2000_io { class abort_callback_impl; }
 
 namespace dehum_scout {
 
@@ -42,7 +36,12 @@ extern const double kSecondsToRead;
 
 //! One scout, for one track. Start it with start(), poll it with take(), and
 //! let go of it when the track ends - the destructor cancels the worker and
-//! waits for it, so nothing outlives the object.
+//! returns at once. It does not wait: letting go happens on the playback thread
+//! at every track change, and a join there would stall playback for as long as
+//! the worker takes to notice. The worker shares what it writes with the Scout
+//! and holds its own reference to it, so it can finish after the Scout is gone;
+//! what keeps the component safe to unload is that initquit::on_quit waits for
+//! every worker still running.
 class Scout {
 public:
     //! Reads the opening of `path` on a worker thread. `subsong` is the index
@@ -64,8 +63,8 @@ public:
     Scout(const Scout &) = delete;
     Scout & operator=(const Scout &) = delete;
 
-    //! Tell the worker to stop. Returns immediately; the wait is in the
-    //! destructor. Safe to call more than once.
+    //! Tell the worker to stop. Returns immediately, and nothing ever waits
+    //! for it here. Safe to call more than once.
     void cancel();
 
     //! Hands over the result once, if there is one, and returns how many lines
@@ -77,20 +76,12 @@ public:
     //! and no lock at all, because a Scout publishes exactly once.
     int take(dehum::LineReport * out, int max);
 
+    struct State;   // dehum_scout.cpp; shared with the worker
+
 private:
-    Scout();
+    explicit Scout(const std::shared_ptr<State> & state);
 
-    void work(std::string path, uint32_t subsong, dehum::Params params);
-
-    std::unique_ptr<foobar2000_io::abort_callback_impl> m_abort;
-    std::thread m_thread;
-
-    //! Written by the worker before m_ready is set, read by the consumer after
-    //! it sees m_ready. The release/acquire pair on m_ready is what publishes
-    //! them; nothing else touches either field.
-    dehum::LineReport m_lines[dehum::kMaxLines];
-    int m_count;
-    std::atomic<bool> m_ready;
+    std::shared_ptr<State> m_state;
 };
 
 } // namespace dehum_scout

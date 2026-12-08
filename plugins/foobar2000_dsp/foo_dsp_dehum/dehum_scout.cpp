@@ -8,6 +8,12 @@
 
 #include "dehum_scout.h"
 
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
+#include <string>
+#include <thread>
 #include <vector>
 
 namespace dehum_scout {
@@ -21,6 +27,48 @@ namespace dehum_scout {
 const double kSecondsToRead = 60.0;
 
 namespace {
+
+// ---------------------------------------------------------------------------
+// Live workers. Detached, so nothing joins them; instead every one is counted
+// from just before its thread is made until its last touch of anything in this
+// component, and on_quit waits for the count to reach zero. Starting a worker
+// is one atomic add - the playback thread never takes g_liveLock. Only the last
+// worker out and on_quit do, which is what lets the wake-up not get lost: on_quit
+// checks the count under the lock, so a worker that drops it to zero afterwards
+// cannot notify until on_quit is already waiting.
+
+std::atomic<int>        g_live(0);
+std::atomic<bool>       g_quitting(false);
+std::mutex              g_liveLock;
+std::condition_variable g_liveDone;
+
+void workerLeaves() {
+    if (g_live.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+        std::lock_guard<std::mutex> lock(g_liveLock);
+        g_liveDone.notify_all();
+    }
+}
+
+//! A hung decoder must not hang foobar2000's exit with it. Past this, the
+//! process ends with the worker still in it, which it survives: nothing is
+//! unloaded until the process is gone.
+const std::chrono::seconds kQuitWait(5);
+
+class scout_quit : public initquit {
+public:
+    void on_quit() override {
+        // A worker still reading checks this per decoded chunk, so the wait is
+        // one chunk's decode, not the rest of the window.
+        g_quitting.store(true, std::memory_order_relaxed);
+
+        std::unique_lock<std::mutex> lock(g_liveLock);
+        g_liveDone.wait_for(lock, kQuitWait, [] {
+            return g_live.load(std::memory_order_acquire) == 0;
+        });
+    }
+};
+
+initquit_factory_t<scout_quit> g_scout_quit_factory;
 
 // Decoded a chunk at a time; the decoder picks the size, this is only the
 // starting capacity of the downmix buffer.
@@ -65,6 +113,7 @@ int scan(const char * path, uint32_t subsong, dehum::Params params,
             // run() polls the abort callback, and so does the I/O under it, so
             // cancelling gets us out of here without waiting for the window.
             if (!decoder->run(chunk, abort)) break;
+            if (g_quitting.load(std::memory_order_relaxed)) break;
 
             const unsigned channels = chunk.get_channels();
             const unsigned sr       = chunk.get_sample_rate();
@@ -129,43 +178,39 @@ bool worthScouting(const char * path) {
 
 // ---------------------------------------------------------------------------
 
-Scout::Scout() : m_abort(new abort_callback_impl()), m_count(0), m_ready(false) {}
+//! Everything the worker and the Scout share. The worker holds a reference to
+//! it for as long as it runs, so the Scout can be let go of - on the playback
+//! thread, at a track change - without waiting for the worker to notice.
+struct Scout::State {
+    abort_callback_impl abort;
 
-Scout::~Scout() {
-    cancel();
-    if (m_thread.joinable()) m_thread.join();
-}
+    //! Written by the worker before ready is set, read by the consumer after
+    //! it sees ready. The release/acquire pair on ready is what publishes
+    //! them; nothing else touches either field.
+    dehum::LineReport lines[dehum::kMaxLines];
+    int count;
+    std::atomic<bool> ready;
 
-void Scout::cancel() {
-    m_abort->abort();
-}
+    State() : count(0), ready(false) {}
+};
 
-std::shared_ptr<Scout> Scout::start(const char * path, uint32_t subsong,
-                                    const dehum::Params & params) {
-    if (!worthScouting(path)) return std::shared_ptr<Scout>();
+namespace {
 
-    std::shared_ptr<Scout> scout;
-    try {
-        scout.reset(new Scout());
-        // `this` rather than the shared_ptr on purpose: the destructor joins, so
-        // the worker cannot outlive the object, and a shared_ptr held by the
-        // thread the object owns would be a cycle that never unwinds.
-        scout->m_thread = std::thread(&Scout::work, scout.get(),
-                                      std::string(path), subsong, params);
-    } catch (...) {
-        // Out of memory, or no thread to be had. Scouting is an optimisation;
-        // without it the detector still gets there, just later.
-        return std::shared_ptr<Scout>();
-    }
-    return scout;
-}
+//! What a worker is given. Heap-allocated and deleted by the worker itself,
+//! before it leaves the count, so that nothing it owns is freed afterwards.
+struct Job {
+    std::shared_ptr<Scout::State> state;
+    std::string                   path;
+    uint32_t                      subsong;
+    dehum::Params                 params;
+};
 
-void Scout::work(std::string path, uint32_t subsong, dehum::Params params) {
+void work(Scout::State & st, const Job & job) {
     dehum::LineReport lines[dehum::kMaxLines];
     int count = 0;
 
     try {
-        count = scan(path.c_str(), subsong, params, *m_abort,
+        count = scan(job.path.c_str(), job.subsong, job.params, st.abort,
                      lines, (int)dehum::kMaxLines);
     } catch (...) {
         // Unreadable, unsupported, or cancelled. Nothing to hand over, and
@@ -173,12 +218,13 @@ void Scout::work(std::string path, uint32_t subsong, dehum::Params params) {
         count = 0;
     }
 
-    if (count <= 0 || m_abort->is_aborting()) return;
+    if (count <= 0 || st.abort.is_aborting()) return;
+    if (g_quitting.load(std::memory_order_relaxed)) return;
 
     try {
         // console::formatter prints itself when it goes out of scope.
         console::formatter msg;
-        msg << "Dehum: scouted " << path.c_str() << " -";
+        msg << "Dehum: scouted " << job.path.c_str() << " -";
         for (int i = 0; i < count; ++i) {
             msg << (i ? "," : "") << " " << pfc::format_float(lines[i].frequency, 0, 3)
                 << " Hz (" << (lines[i].viaCoherence ? "coherence" : "prominence") << ")";
@@ -187,22 +233,81 @@ void Scout::work(std::string path, uint32_t subsong, dehum::Params params) {
         // Nothing escapes a thread entry point, least of all over a log line.
     }
 
-    for (int i = 0; i < count; ++i) m_lines[i] = lines[i];
-    m_count = count;
-    m_ready.store(true, std::memory_order_release);
+    for (int i = 0; i < count; ++i) st.lines[i] = lines[i];
+    st.count = count;
+    st.ready.store(true, std::memory_order_release);
+}
+
+void workerMain(Job * job) {
+    {
+        std::unique_ptr<Job> owned(job);
+        work(*owned->state, *owned);
+        // The State goes with the Job, here, if the Scout has already been let
+        // go of - still inside the count.
+    }
+    workerLeaves();
+}
+
+} // anonymous namespace
+
+Scout::Scout(const std::shared_ptr<State> & state) : m_state(state) {}
+
+Scout::~Scout() {
+    cancel();
+}
+
+void Scout::cancel() {
+    m_state->abort.abort();
+}
+
+std::shared_ptr<Scout> Scout::start(const char * path, uint32_t subsong,
+                                    const dehum::Params & params) {
+    if (!worthScouting(path)) return std::shared_ptr<Scout>();
+    if (g_quitting.load(std::memory_order_relaxed)) return std::shared_ptr<Scout>();
+
+    std::shared_ptr<Scout> scout;
+    std::unique_ptr<Job> job;
+    try {
+        std::shared_ptr<State> state = std::make_shared<State>();
+        scout.reset(new Scout(state));
+
+        job.reset(new Job());
+        job->state   = state;
+        job->path    = path;
+        job->subsong = subsong;
+        job->params  = params;
+    } catch (...) {
+        // Out of memory. Scouting is an optimisation; without it the detector
+        // still gets there, just later.
+        return std::shared_ptr<Scout>();
+    }
+
+    // Counted before the thread exists, so on_quit cannot see zero between
+    // the thread starting and it counting itself.
+    g_live.fetch_add(1, std::memory_order_acq_rel);
+    try {
+        std::thread(&workerMain, job.get()).detach();
+        job.release();   // the worker's now
+    } catch (...) {
+        // No thread to be had. Same as above.
+        workerLeaves();
+        return std::shared_ptr<Scout>();
+    }
+    return scout;
 }
 
 int Scout::take(dehum::LineReport * out, int max) {
-    if (!m_ready.load(std::memory_order_acquire)) return 0;
+    State & st = *m_state;
+    if (!st.ready.load(std::memory_order_acquire)) return 0;
 
-    int count = m_count;
+    int count = st.count;
     if (count > max) count = max;
-    for (int i = 0; i < count; ++i) out[i] = m_lines[i];
+    for (int i = 0; i < count; ++i) out[i] = st.lines[i];
 
     // Once. The lines are the Channel's business from here, and re-adopting them
     // every chunk would keep resetting the score of a line the detector had
     // already decided to let go of.
-    m_ready.store(false, std::memory_order_relaxed);
+    st.ready.store(false, std::memory_order_relaxed);
     return count;
 }
 

@@ -207,10 +207,9 @@ private:
         if (track.get_ptr() == m_track.get_ptr()) return false;
         m_track = track;
 
-        // Cancels and waits for the previous scout. The wait is bounded: the
-        // worker polls its abort callback per decoded chunk, and so does the I/O
-        // beneath it. Doing it here rather than leaving the thread detached is
-        // what keeps the component safe to unload.
+        // Cancels the previous scout and returns at once - no join on the
+        // playback thread. The worker finishes on its own, and on_quit waits for
+        // any still running, which is what keeps the component safe to unload.
         m_scout.reset();
 
         // A frequency the user pinned by hand is theirs, not ours to overwrite -
