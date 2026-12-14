@@ -2654,7 +2654,9 @@ Decoding 7 s of MP3, AAC or FLAC takes 3–7 ms.
 or a new format, the component holds the incoming chunks instead of pushing
 them; foobar2000 keeps decoding while a DSP returns nothing. Once
 `warmSeconds()` are in, or the track ends first, it runs the warm pass over
-them, a thread per channel, and then hands them to the core as the stream,
+them on up to a thread per channel - each thread takes the next channel nobody
+has started, so a worker woken late never holds the playback thread up - and
+then hands them to the core as the stream,
 twice what comes in per chunk, so the stall is the warm pass alone and the
 extra delay drains away over the next seven seconds. `get_latency()` counts
 what is held. The hold is a ring of `warmSeconds()` per channel, made with

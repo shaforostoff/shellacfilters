@@ -22,6 +22,7 @@
 #include "declick_core.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
@@ -66,7 +67,7 @@ public:
         m_workers.reserve(threads > 1 ? threads - 1 : 0);
         for (unsigned w = 1; w < threads; ++w) {
             try {
-                m_workers.push_back(std::thread(&WarmHold::work, this, w));
+                m_workers.push_back(std::thread(&WarmHold::work, this));
             } catch (const std::system_error &) {
                 break;
             }
@@ -201,21 +202,27 @@ private:
 
     //! The warm pass over the first `frames` held, every Channel, shared out
     //! over the threads. The caller's thread holds its own FTZ; see work().
+    //!
+    //! Each thread takes the next Channel nobody has started, the caller's
+    //! among them, and the caller waits only for Channels already taken. A
+    //! worker the system has not woken yet - it runs at normal priority, and
+    //! the playback thread may run higher - finds nothing left and goes back
+    //! to sleep, so the stall is never longer than the caller warming every
+    //! Channel itself.
     void warm(size_t frames) {
         const std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
-        m_job = frames;
-        if (m_threads > 1) {
-            {
-                std::lock_guard<std::mutex> lock(m_mx);
-                m_busy = m_threads - 1;
-                ++m_gen;
-            }
-            m_go.notify_all();
+        {
+            std::lock_guard<std::mutex> lock(m_mx);
+            m_job = frames;
+            m_finished = 0;
+            m_next.store(0, std::memory_order_release);
+            ++m_gen;
         }
-        share(0);
-        if (m_threads > 1) {
+        if (m_threads > 1) m_go.notify_all();
+        share();
+        {
             std::unique_lock<std::mutex> lock(m_mx);
-            m_done.wait(lock, [this] { return m_busy == 0; });
+            m_done.wait(lock, [this] { return m_finished == m_ch; });
         }
         ++m_passes;
         m_lastFrames = frames;
@@ -223,20 +230,24 @@ private:
             std::chrono::steady_clock::now() - t0).count();
     }
 
-    //! Thread w's Channels: every m_threads'th from w.
-    void share(unsigned w) {
-        for (unsigned c = w; c < m_ch; c += m_threads) {
+    //! Takes Channels until none is left, and warms them.
+    void share() {
+        for (;;) {
+            const unsigned c = m_next.fetch_add(1, std::memory_order_acq_rel);
+            if (c >= m_ch) return;
             Channel & ch = *m_chan[c];
             ch.beginWarm();
             ch.push(&m_ring[c], m_job, m_ch);
             ch.endWarm();
+            std::lock_guard<std::mutex> lock(m_mx);
+            if (++m_finished == m_ch) m_done.notify_one();
         }
     }
 
     //! A worker. FTZ is per thread, and part of the core's numerical contract
     //! (see scoped_flush_denormals): without it here a channel warmed on this
     //! thread would not match one warmed on the caller's.
-    void work(unsigned w) {
+    void work() {
         uint64_t seen = 0;
         for (;;) {
             {
@@ -245,12 +256,8 @@ private:
                 if (m_quit) return;
                 seen = m_gen;
             }
-            {
-                scoped_flush_denormals ftz;
-                share(w);
-            }
-            std::lock_guard<std::mutex> lock(m_mx);
-            if (--m_busy == 0) m_done.notify_one();
+            scoped_flush_denormals ftz;
+            share();
         }
     }
 
@@ -280,7 +287,8 @@ private:
     std::mutex m_mx;
     std::condition_variable m_go, m_done;
     uint64_t m_gen = 0;
-    unsigned m_busy = 0;
+    std::atomic<unsigned> m_next{0};   //!< the next Channel to take, this pass
+    unsigned m_finished = 0;           //!< Channels warmed, this pass
     bool     m_quit = false;
     size_t   m_job = 0;
 
