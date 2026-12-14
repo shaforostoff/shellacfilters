@@ -43,6 +43,8 @@ public:
         m_pending.post(s);
         m_active = s.params;
         m_cfg.compute(m_active, 44100.0);
+        // Here, once, rather than at a track change: see dehum_scout.h.
+        m_scout = dehum_scout::Scout::make();
     }
 
     static GUID g_get_guid() { return dehum_preset::guid(); }
@@ -176,7 +178,7 @@ public:
     void on_endofplayback(abort_callback &) override {
         for (size_t c = 0; c < m_chan.size(); ++c) m_chan[c]->reset();
         m_track.release();
-        m_scout.reset();
+        if (m_scout) m_scout->stop();
     }
 
     void on_endoftrack(abort_callback &) override {}
@@ -207,17 +209,18 @@ private:
         if (track.get_ptr() == m_track.get_ptr()) return false;
         m_track = track;
 
-        // Cancels the previous scout and returns at once - no join on the
-        // playback thread. The worker finishes on its own, and on_quit waits for
-        // any still running, which is what keeps the component safe to unload.
-        m_scout.reset();
-
-        // A frequency the user pinned by hand is theirs, not ours to overwrite -
-        // and adopt() would refuse the lines anyway.
-        if (track.is_valid() && !(params.frequency > 0.0f)) {
-            const playable_location & loc = track->get_location();
-            m_scout = dehum_scout::Scout::start(loc.get_path(),
-                                                loc.get_subsong_index(), params);
+        // Either way the previous track's request is cancelled, and nothing
+        // found for it is handed over. Copies the path and sets an event:
+        // nothing allocated, no lock, no thread made.
+        if (m_scout) {
+            // A frequency the user pinned by hand is theirs, not ours to
+            // overwrite - and adopt() would refuse the lines anyway.
+            if (track.is_valid() && !(params.frequency > 0.0f)) {
+                const playable_location & loc = track->get_location();
+                m_scout->start(loc.get_path(), loc.get_subsong_index(), params);
+            } else {
+                m_scout->stop();
+            }
         }
         return true;
     }
@@ -262,10 +265,11 @@ private:
     unsigned m_channels = 0;
     unsigned m_rate = 0;
 
-    //! Playback thread only, both of them: on_chunk and on_endofplayback are the
-    //! only things that touch either.
+    //! Playback thread only, both of them, once the constructor has made the
+    //! scout: on_chunk and on_endofplayback are the only things that touch
+    //! either.
     metadb_handle_ptr m_track;
-    std::shared_ptr<dehum_scout::Scout> m_scout;
+    std::unique_ptr<dehum_scout::Scout> m_scout;   //!< null without the scout thread
 };
 
 static dsp_factory_t<dsp_dehum> g_dsp_dehum_factory;

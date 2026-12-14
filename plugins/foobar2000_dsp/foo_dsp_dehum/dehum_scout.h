@@ -14,9 +14,15 @@
  *  confirmed and leaves the detector running, so it still tracks them, still
  *  drops them if the evidence is not really there, and can still find others.
  *
- *  Deliberately per track: each record carries its own hum, so a Scout is
- *  created fresh for every track and publishes exactly once. Nothing is ever
- *  carried from one track to the next.
+ *  Deliberately per track: each record carries its own hum, so every track
+ *  change asks for a fresh scan, and a result is only ever handed to the
+ *  track it was asked for. Nothing is ever carried from one track to the next.
+ *
+ *  One thread does the reading for the whole component. It is made at start-up
+ *  (initquit::on_init), not at a track change: making a thread on the playback
+ *  thread takes the Windows loader lock, and whoever holds that holds playback.
+ *  A track change only copies the path into a mailbox and sets an event - no
+ *  allocation, no lock, no thread.
  * ======================================== */
 
 #ifndef FOO_DSP_DEHUM_SCOUT_H
@@ -34,54 +40,54 @@ namespace dehum_scout {
 //! roughly a second and a half of one core.
 extern const double kSecondsToRead;
 
-//! One scout, for one track. Start it with start(), poll it with take(), and
-//! let go of it when the track ends - the destructor cancels the worker and
-//! returns at once. It does not wait: letting go happens on the playback thread
-//! at every track change, and a join there would stall playback for as long as
-//! the worker takes to notice. The worker shares what it writes with the Scout
-//! and holds its own reference to it, so it can finish after the Scout is gone;
-//! what keeps the component safe to unload is that initquit::on_quit waits for
-//! every worker still running.
+//! The scout's side of one DSP instance: what it asks the component's scout
+//! thread for, and what comes back. Made with the DSP and let go of with it.
+//! start(), stop() and take() belong to the playback thread; none of them
+//! allocates, locks or waits.
 class Scout {
 public:
-    //! Reads the opening of `path` on a worker thread. `subsong` is the index
-    //! from the track's playable_location, so cuesheet tracks and multi-subsong
-    //! formats land on the right audio.
-    //!
-    //! `params` is used as the live DSP has it, minus the pinned frequency: a
-    //! scout is only started when the frequency is left on automatic, since a
-    //! frequency the user pinned by hand outranks anything found by searching
-    //! (and adopt() would refuse it anyway).
-    //!
-    //! Returns null if the location is not worth scouting - a stream, or a
-    //! protocol the analysis could not read faster than it plays.
-    static std::shared_ptr<Scout> start(const char * path, uint32_t subsong,
-                                        const dehum::Params & params);
+    //! Allocates, and registers with the scout thread under a lock: once per
+    //! DSP instance, never at a track change. Null if memory runs out.
+    static std::unique_ptr<Scout> make();
 
+    //! Cancels whatever is still being read for this instance and returns at
+    //! once; the scout thread lets go of the rest.
     ~Scout();
 
     Scout(const Scout &) = delete;
     Scout & operator=(const Scout &) = delete;
 
-    //! Tell the worker to stop. Returns immediately, and nothing ever waits
-    //! for it here. Safe to call more than once.
-    void cancel();
-
-    //! Hands over the result once, if there is one, and returns how many lines
-    //! were written. Zero every time until the worker finishes, and zero again
-    //! afterwards - so the caller can poll this per chunk and adopt whatever
-    //! turns up without having to remember that it already did.
+    //! Read the opening of `path` for the track that starts now. `subsong` is
+    //! the index from the track's playable_location, so cuesheet tracks and
+    //! multi-subsong formats land on the right audio. Cancels the previous
+    //! request. A stream or a protocol that could not be read faster than it
+    //! plays is turned down on the scout thread, not here.
     //!
-    //! Cheap enough for the audio thread: an acquire load in the common case,
-    //! and no lock at all, because a Scout publishes exactly once.
+    //! `params` is used as the live DSP has it, minus the pinned frequency:
+    //! the caller asks only when the frequency is on automatic, since a
+    //! frequency the user pinned by hand outranks anything found by searching
+    //! (and adopt() would refuse it anyway).
+    void start(const char * path, uint32_t subsong, const dehum::Params & params);
+
+    //! A track that is not to be scouted, or the end of playback: cancels the
+    //! request in hand, so that nothing found for it is handed over.
+    void stop();
+
+    //! Hands over the result once, if there is one for the track last asked
+    //! for, and returns how many lines were written. Zero until the scan is
+    //! done and zero again afterwards - so the caller can poll this per chunk
+    //! and adopt whatever turns up without remembering that it already did.
     int take(dehum::LineReport * out, int max);
 
-    struct State;   // dehum_scout.cpp; shared with the worker
+    struct Slot;   // dehum_scout.cpp; shared with the scout thread
 
 private:
-    explicit Scout(const std::shared_ptr<State> & state);
+    explicit Scout(const std::shared_ptr<Slot> & slot);
 
-    std::shared_ptr<State> m_state;
+    void post(const char * path, uint32_t subsong, const dehum::Params & params);
+
+    std::shared_ptr<Slot> m_slot;
+    uint32_t m_gen = 0;   //!< the request last posted
 };
 
 } // namespace dehum_scout

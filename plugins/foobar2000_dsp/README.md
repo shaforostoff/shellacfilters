@@ -3153,6 +3153,12 @@ practice that lands within a couple of seconds of the track starting — the sca
 costs about 1.5 s of one core — so removal is engaged from roughly the first
 second of audio rather than from the 43rd.
 
+The worker is **one thread for the whole component**, made when foobar2000
+starts and running below normal priority. A track change only copies the path
+into a mailbox and wakes it: making a thread there would take the Windows loader
+lock on the playback thread, and its scan would compete with Declick's warm pass,
+which starts on the same chunk.
+
 A few things about it are deliberate:
 
 * **The scratch channel runs at the file's own sample rate**, which saves

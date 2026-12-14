@@ -8,11 +8,14 @@
 
 #include "dehum_scout.h"
 
+#include "mailbox.h"
+
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstring>
 #include <mutex>
-#include <string>
 #include <thread>
 #include <vector>
 
@@ -32,51 +35,87 @@ const double kSecondsToRead = 60.0;
 
 namespace {
 
-// ---------------------------------------------------------------------------
-// Live workers. Detached, so nothing joins them; instead every one is counted
-// from just before its thread is made until its last touch of anything in this
-// component, and on_quit waits for the count to reach zero. Starting a worker
-// is one atomic add - the playback thread never takes g_liveLock. Only the last
-// worker out and on_quit do, which is what lets the wake-up not get lost: on_quit
-// checks the count under the lock, so a worker that drops it to zero afterwards
-// cannot notify until on_quit is already waiting.
+//! Longest path a request carries, terminator included. A longer one is not
+//! scouted: the request is copied, not allocated, on the playback thread.
+const size_t kMaxPath = 4096;
 
-std::atomic<int>        g_live(0);
-std::atomic<bool>       g_quitting(false);
-std::mutex              g_liveLock;
-std::condition_variable g_liveDone;
-
-void workerLeaves() {
-    if (g_live.fetch_sub(1, std::memory_order_acq_rel) == 1) {
-        std::lock_guard<std::mutex> lock(g_liveLock);
-        g_liveDone.notify_all();
-    }
-}
-
-//! A hung decoder must not hang foobar2000's exit with it. Past this, the
-//! process ends with the worker still in it, which it survives: nothing is
-//! unloaded until the process is gone.
-const std::chrono::seconds kQuitWait(5);
-
-class scout_quit : public initquit {
-public:
-    void on_quit() override {
-        // A worker still reading checks this per decoded chunk, so the wait is
-        // one chunk's decode, not the rest of the window.
-        g_quitting.store(true, std::memory_order_relaxed);
-
-        std::unique_lock<std::mutex> lock(g_liveLock);
-        g_liveDone.wait_for(lock, kQuitWait, [] {
-            return g_live.load(std::memory_order_acquire) == 0;
-        });
-    }
+//! What the playback thread asks for. An empty path asks for nothing, which
+//! cancels the request before it.
+struct Request {
+    uint32_t      gen;
+    uint32_t      subsong;
+    dehum::Params params;
+    char          path[kMaxPath];
 };
 
-initquit_factory_t<scout_quit> g_scout_quit_factory;
+//! What comes back, for request `gen`.
+struct Result {
+    uint32_t          gen;
+    int               count;
+    dehum::LineReport lines[dehum::kMaxLines];
+};
+
+} // anonymous namespace
+
+//! One DSP instance's line to the scout thread. Each mailbox has one writer and
+//! one reader: requests from that instance's playback thread to the scout
+//! thread, results the other way.
+struct Scout::Slot {
+    rt::Mailbox<Request>  request;
+    rt::Mailbox<Result>   result;
+    //! The request last posted. The scout thread reads it per decoded chunk, so
+    //! a request overtaken by the next track stops there.
+    std::atomic<uint32_t> wanted{0};
+    //! Set by the playback thread ahead of every request, to get a scan of the
+    //! previous one out of blocking I/O; reset by the scout thread once it has
+    //! taken the new one.
+    abort_callback_impl   abort;
+    std::atomic<bool>     closed{false};
+
+    Request staging;   //!< the playback thread's, so a request is not built on its stack
+    Result  taken;     //!< same, for take()
+};
+
+namespace {
+
+// ---------------------------------------------------------------------------
+// The scout thread: one for the component, made in on_init and stopped in
+// on_quit. It sleeps on `wake` until a request is posted, then serves every
+// slot that has one, one scan at a time.
+
+struct Service {
+    pfc::event wake;
+    std::atomic<bool> quitting{false};
+
+    std::mutex slotLock;   //!< DSP construction and destruction, and the thread's snapshot
+    std::vector<std::shared_ptr<Scout::Slot> > slots;
+
+    std::thread thread;
+    std::mutex doneLock;
+    std::condition_variable doneCv;
+    bool done = false;
+};
+
+//! Set once in on_init and never freed: a DSP that outlives on_quit, or a
+//! scout thread that does, must still find it.
+std::atomic<Service *> g_service(nullptr);
+
+//! A hung decoder must not hang foobar2000's exit with it. Past this, the
+//! process ends with the scout thread still in it, which it survives: nothing
+//! is unloaded until the process is gone.
+const std::chrono::seconds kQuitWait(5);
 
 // Decoded a chunk at a time; the decoder picks the size, this is only the
 // starting capacity of the downmix buffer.
 const size_t kMonoReserve = 16384;
+
+//! Whether the scan of request `gen` should stop: the component is closing,
+//! the DSP that asked is gone, or it has asked for another track since.
+bool overtaken(const Service & svc, const Scout::Slot & slot, uint32_t gen) {
+    return svc.quitting.load(std::memory_order_relaxed)
+        || slot.closed.load(std::memory_order_relaxed)
+        || slot.wanted.load(std::memory_order_relaxed) != gen;
+}
 
 //! Reads the opening of one track and returns what dehum settles on. Throws
 //! whatever the SDK throws - unreadable file, unsupported format, aborted.
@@ -85,16 +124,18 @@ const size_t kMonoReserve = 16384;
 //! at the same frequency in Hz whatever rate you look at it from, so the figures
 //! transfer straight to a live Channel running at the device rate. Channel::adopt
 //! converts its search range into Hz for exactly this reason.
-int scan(const char * path, uint32_t subsong, dehum::Params params,
-         abort_callback & abort, dehum::LineReport * out, int max) {
+int scan(const Service & svc, Scout::Slot & slot, const Request & req,
+         dehum::LineReport * out, int max) {
+    abort_callback & abort = slot.abort;
     service_ptr_t<input_decoder> decoder;
-    input_entry::g_open_for_decoding(decoder, service_ptr_t<file>(), path, abort);
+    input_entry::g_open_for_decoding(decoder, service_ptr_t<file>(), req.path, abort);
 
     // Not input_flag_playback: this is not the playing decoder, and the flag
     // turns on buffering behaviour meant for one.
-    decoder->initialize(subsong, input_flag_simpledecode, abort);
+    decoder->initialize(req.subsong, input_flag_simpledecode, abort);
 
-    params.frequency = 0.0f;   // belt and braces; start() will not get here otherwise
+    dehum::Params params = req.params;
+    params.frequency = 0.0f;   // belt and braces; the DSP does not ask otherwise
     params.sanitize();
 
     dehum::Channel channel;
@@ -117,7 +158,7 @@ int scan(const char * path, uint32_t subsong, dehum::Params params,
             // run() polls the abort callback, and so does the I/O under it, so
             // cancelling gets us out of here without waiting for the window.
             if (!decoder->run(chunk, abort)) break;
-            if (g_quitting.load(std::memory_order_relaxed)) break;
+            if (overtaken(svc, slot, req.gen)) return 0;
 
             const unsigned channels = chunk.get_channels();
             const unsigned sr       = chunk.get_sample_rate();
@@ -178,72 +219,40 @@ bool worthScouting(const char * path) {
     }
 }
 
-} // anonymous namespace
+//! One request, start to finish: scan it, and hand the lines back if the DSP
+//! still wants them.
+void serve(const Service & svc, Scout::Slot & slot, const Request & req) {
+    if (!worthScouting(req.path)) return;
 
-// ---------------------------------------------------------------------------
-
-//! Everything the worker and the Scout share. The worker holds a reference to
-//! it for as long as it runs, so the Scout can be let go of - on the playback
-//! thread, at a track change - without waiting for the worker to notice.
-struct Scout::State {
-    abort_callback_impl abort;
-
-    //! Written by the worker before ready is set, read by the consumer after
-    //! it sees ready. The release/acquire pair on ready is what publishes
-    //! them; nothing else touches either field.
-    dehum::LineReport lines[dehum::kMaxLines];
-    int count;
-    std::atomic<bool> ready;
-
-    State() : count(0), ready(false) {}
-};
-
-namespace {
-
-//! What a worker is given. Heap-allocated and deleted by the worker itself,
-//! before it leaves the count, so that nothing it owns is freed afterwards.
-struct Job {
-    std::shared_ptr<Scout::State> state;
-    std::string                   path;
-    uint32_t                      subsong;
-    dehum::Params                 params;
-};
-
-void work(Scout::State & st, const Job & job) {
-    dehum::LineReport lines[dehum::kMaxLines];
-    int count = 0;
-
+    Result res;
+    res.gen = req.gen;
+    res.count = 0;
     try {
-        count = scan(job.path.c_str(), job.subsong, job.params, st.abort,
-                     lines, (int)dehum::kMaxLines);
+        res.count = scan(svc, slot, req, res.lines, (int)dehum::kMaxLines);
     } catch (...) {
         // Unreadable, unsupported, or cancelled. Nothing to hand over, and
         // nothing worth telling the user about: the detector carries on.
-        count = 0;
+        return;
     }
-
-    if (count <= 0 || st.abort.is_aborting()) return;
-    if (g_quitting.load(std::memory_order_relaxed)) return;
+    if (res.count <= 0 || overtaken(svc, slot, req.gen)) return;
 
     try {
         // console::formatter prints itself when it goes out of scope.
         console::formatter msg;
-        msg << "Dehum: scouted " << job.path.c_str() << " -";
-        for (int i = 0; i < count; ++i) {
-            msg << (i ? "," : "") << " " << pfc::format_float(lines[i].frequency, 0, 3)
-                << " Hz (" << (lines[i].viaCoherence ? "coherence" : "prominence") << ")";
+        msg << "Dehum: scouted " << req.path << " -";
+        for (int i = 0; i < res.count; ++i) {
+            msg << (i ? "," : "") << " " << pfc::format_float(res.lines[i].frequency, 0, 3)
+                << " Hz (" << (res.lines[i].viaCoherence ? "coherence" : "prominence") << ")";
         }
     } catch (...) {
-        // Nothing escapes a thread entry point, least of all over a log line.
+        // Nothing escapes the thread over a log line.
     }
 
-    for (int i = 0; i < count; ++i) st.lines[i] = lines[i];
-    st.count = count;
-    st.ready.store(true, std::memory_order_release);
+    slot.result.post(res);
 }
 
 //! Below the playback thread, and below declick's warm pass, which starts on
-//! the same chunk as this does: a scout is worth having only on CPU time
+//! the same chunk as a scan does: a scout is worth having only on CPU time
 //! nobody else needs. On a two-core machine at normal priority it stretched
 //! the warm stall at a track change by about half.
 void lowerPriority() {
@@ -254,77 +263,150 @@ void lowerPriority() {
 #endif
 }
 
-void workerMain(Job * job) {
+void threadMain(Service * svc) {
     lowerPriority();
-    {
-        std::unique_ptr<Job> owned(job);
-        work(*owned->state, *owned);
-        // The State goes with the Job, here, if the Scout has already been let
-        // go of - still inside the count.
+    std::vector<std::shared_ptr<Scout::Slot> > slots;
+    std::unique_ptr<Request> req(new Request());
+    while (!svc->quitting.load(std::memory_order_acquire)) {
+        try {
+            // Cleared before the slots are looked at: a request posted after
+            // this sets it again, so none is slept through.
+            svc->wake.wait();
+            svc->wake.set_state(false);
+            {
+                std::lock_guard<std::mutex> lock(svc->slotLock);
+                slots = svc->slots;
+            }
+            for (size_t i = 0; i < slots.size(); ++i) {
+                Scout::Slot & slot = *slots[i];
+                if (!slot.request.take(*req)) continue;
+                // After the take, not before: the abort that came with this
+                // request was meant for the one before it. A newer request's
+                // abort cleared here is caught by overtaken() at the next chunk.
+                slot.abort.reset();
+                if (req->path[0] == 0 || slot.closed.load(std::memory_order_relaxed)) continue;
+                if (svc->quitting.load(std::memory_order_relaxed)) break;
+                serve(*svc, slot, *req);
+            }
+        } catch (...) {
+            // Nothing escapes a thread entry point. A failed wait or a snapshot
+            // with no memory for it: the next wake tries again.
+        }
+        slots.clear();
     }
-    workerLeaves();
+    std::lock_guard<std::mutex> lock(svc->doneLock);
+    svc->done = true;
+    svc->doneCv.notify_all();
 }
+
+class scout_init_quit : public initquit {
+public:
+    void on_init() override {
+        Service * svc = NULL;
+        try {
+            svc = new Service();
+            svc->thread = std::thread(&threadMain, svc);
+        } catch (...) {
+            // No memory or no thread: no scouting. The detector still gets
+            // there, just later.
+            delete svc;
+            return;
+        }
+        g_service.store(svc, std::memory_order_release);
+    }
+
+    void on_quit() override {
+        Service * svc = g_service.load(std::memory_order_acquire);
+        if (svc == NULL) return;
+        // A scan still reading checks this per decoded chunk, and the aborts
+        // get it out of blocking I/O, so the wait is one chunk's decode.
+        svc->quitting.store(true, std::memory_order_release);
+        {
+            std::lock_guard<std::mutex> lock(svc->slotLock);
+            for (size_t i = 0; i < svc->slots.size(); ++i) svc->slots[i]->abort.abort();
+        }
+        svc->wake.set_state(true);
+
+        bool done;
+        {
+            std::unique_lock<std::mutex> lock(svc->doneLock);
+            done = svc->doneCv.wait_for(lock, kQuitWait, [svc] { return svc->done; });
+        }
+        if (done) svc->thread.join(); else svc->thread.detach();
+    }
+};
+
+initquit_factory_t<scout_init_quit> g_scout_init_quit_factory;
 
 } // anonymous namespace
 
-Scout::Scout(const std::shared_ptr<State> & state) : m_state(state) {}
+// ---------------------------------------------------------------------------
 
-Scout::~Scout() {
-    cancel();
-}
+Scout::Scout(const std::shared_ptr<Slot> & slot) : m_slot(slot) {}
 
-void Scout::cancel() {
-    m_state->abort.abort();
-}
-
-std::shared_ptr<Scout> Scout::start(const char * path, uint32_t subsong,
-                                    const dehum::Params & params) {
-    if (!worthScouting(path)) return std::shared_ptr<Scout>();
-    if (g_quitting.load(std::memory_order_relaxed)) return std::shared_ptr<Scout>();
-
-    std::shared_ptr<Scout> scout;
-    std::unique_ptr<Job> job;
+std::unique_ptr<Scout> Scout::make() {
+    Service * svc = g_service.load(std::memory_order_acquire);
+    if (svc == NULL || svc->quitting.load(std::memory_order_relaxed)) return std::unique_ptr<Scout>();
     try {
-        std::shared_ptr<State> state = std::make_shared<State>();
-        scout.reset(new Scout(state));
-
-        job.reset(new Job());
-        job->state   = state;
-        job->path    = path;
-        job->subsong = subsong;
-        job->params  = params;
+        std::shared_ptr<Slot> slot = std::make_shared<Slot>();
+        std::unique_ptr<Scout> scout(new Scout(slot));
+        std::lock_guard<std::mutex> lock(svc->slotLock);
+        svc->slots.push_back(slot);
+        return scout;
     } catch (...) {
         // Out of memory. Scouting is an optimisation; without it the detector
         // still gets there, just later.
-        return std::shared_ptr<Scout>();
+        return std::unique_ptr<Scout>();
     }
+}
 
-    // Counted before the thread exists, so on_quit cannot see zero between
-    // the thread starting and it counting itself.
-    g_live.fetch_add(1, std::memory_order_acq_rel);
-    try {
-        std::thread(&workerMain, job.get()).detach();
-        job.release();   // the worker's now
-    } catch (...) {
-        // No thread to be had. Same as above.
-        workerLeaves();
-        return std::shared_ptr<Scout>();
+Scout::~Scout() {
+    m_slot->closed.store(true, std::memory_order_relaxed);
+    m_slot->abort.abort();
+    Service * svc = g_service.load(std::memory_order_acquire);
+    // The scout thread may still hold the slot in its snapshot; it lets go of
+    // it after the scan it is in, which `closed` ends at the next chunk.
+    std::lock_guard<std::mutex> lock(svc->slotLock);
+    std::vector<std::shared_ptr<Slot> > & v = svc->slots;
+    v.erase(std::remove(v.begin(), v.end(), m_slot), v.end());
+}
+
+void Scout::post(const char * path, uint32_t subsong, const dehum::Params & params) {
+    Request & r = m_slot->staging;
+    r.gen = ++m_gen;
+    r.subsong = subsong;
+    r.params = params;
+    r.path[0] = 0;
+    if (path != NULL) {
+        const size_t n = std::strlen(path);
+        if (n < kMaxPath) std::memcpy(r.path, path, n + 1);
     }
-    return scout;
+    // In this order: the abort is for the request before this one, and the
+    // scout thread clears it only once it has taken this one.
+    m_slot->wanted.store(r.gen, std::memory_order_relaxed);
+    m_slot->abort.abort();
+    m_slot->request.post(r);
+    g_service.load(std::memory_order_acquire)->wake.set_state(true);
+}
+
+void Scout::start(const char * path, uint32_t subsong, const dehum::Params & params) {
+    post(path, subsong, params);
+}
+
+void Scout::stop() {
+    post(NULL, 0, dehum::Params());
 }
 
 int Scout::take(dehum::LineReport * out, int max) {
-    State & st = *m_state;
-    if (!st.ready.load(std::memory_order_acquire)) return 0;
-
-    int count = st.count;
+    Result & r = m_slot->taken;
+    if (!m_slot->result.take(r) || r.gen != m_gen) return 0;
+    int count = r.count;
     if (count > max) count = max;
-    for (int i = 0; i < count; ++i) out[i] = st.lines[i];
-
-    // Once. The lines are the Channel's business from here, and re-adopting them
-    // every chunk would keep resetting the score of a line the detector had
-    // already decided to let go of.
-    st.ready.store(false, std::memory_order_relaxed);
+    for (int i = 0; i < count; ++i) out[i] = r.lines[i];
+    // Once: the mailbox reports a result fresh only the first time it is
+    // taken. The lines are the Channel's business from here, and re-adopting
+    // them every chunk would keep resetting the score of a line the detector
+    // had already decided to let go of.
     return count;
 }
 
