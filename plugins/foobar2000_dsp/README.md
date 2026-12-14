@@ -2665,7 +2665,7 @@ the worker threads at a format change (2.5 MB stereo at 44.1 kHz, 10.8 MB at
 start to the bit, however the chunks fall and on whichever thread a channel
 warmed (`declick_rt_verify`). Advanced Preferences → Playback → Declick turns
 it off, for machines where the stall is felt, and can log each stall to the
-console.
+console; a stall over 500 ms is logged whatever that says.
 
 The stall at a track start, stereo, 44.1 kHz, chunks of 4096, Zen 4, best of
 seven (median in brackets where the two threads differ):

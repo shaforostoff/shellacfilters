@@ -252,9 +252,12 @@ private:
         if (m_hold.warmPasses() != passes) logWarm();
     }
 
-    //! Off by default: printing allocates, and this is the audio thread.
+    //! Off by default: printing allocates, and this is the audio thread. A
+    //! stall past kLongStallMs is logged anyway: it may already have run the
+    //! output dry, and without the line a gap at a track change leaves no
+    //! trace of why.
     void logWarm() {
-        if (!m_warmLog) return;
+        if (!m_warmLog && m_hold.lastWarmMs() < kLongStallMs) return;
         FB2K_console_formatter() << "Declick: warm start, "
             << pfc::format_float((double)m_hold.lastWarmFrames() / (double)m_rate, 0, 2)
             << " s x " << m_channels << " ch on " << m_hold.threads() << " thread(s), "
@@ -459,6 +462,9 @@ private:
     declick::WarmHold<audio_sample> m_hold;
     bool m_warmOn = true;
     bool m_warmLog = false;
+    //! Half the default 1000 ms output buffer: with this much gone, the warm
+    //! start is close to being heard.
+    static constexpr double kLongStallMs = 500.0;
 };
 
 static dsp_factory_t<dsp_declick> g_dsp_declick_factory;
