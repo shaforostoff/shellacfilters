@@ -20,6 +20,8 @@
 #include "paraeq_core.h"
 #include "paraeq_preset.h"
 
+#include "mailbox.h"
+
 #include <memory>
 #include <mutex>
 #include <vector>
@@ -35,8 +37,8 @@ namespace {
 class dsp_paraeq : public dsp_impl_base_t<dsp_v3> {
 public:
     dsp_paraeq(const dsp_preset & in) {
-        m_pending = paraeq_preset::parse(in);
-        m_active  = m_pending;
+        m_active = paraeq_preset::parse(in);
+        m_pending.post(m_active);
     }
 
     static GUID g_get_guid() { return paraeq_preset::guid(); }
@@ -75,8 +77,10 @@ public:
     bool apply_preset(const dsp_preset & preset) override {
         if (preset.get_owner() != g_get_guid()) return false;
         const Params p = paraeq_preset::parse(preset);
-        std::lock_guard<std::mutex> lock(m_lock);
-        m_pending = p;
+        // Writers queue here, on their own side; the playback thread never
+        // touches this lock.
+        std::lock_guard<std::mutex> lock(m_postLock);
+        m_pending.post(p);
         return true;
     }
 
@@ -89,10 +93,7 @@ public:
         if (channels == 0 || rate == 0 || frames == 0) return true;
 
         Params params;
-        {
-            std::lock_guard<std::mutex> lock(m_lock);
-            params = m_pending;
-        }
+        m_pending.take(params);   // no lock: see rt::Mailbox
 
         if (channels != m_channels || rate != m_rate) {
             if (!rebuild(channels, rate, params)) return true;
@@ -170,8 +171,8 @@ private:
         return true;
     }
 
-    std::mutex m_lock;
-    Params m_pending;   //!< written by apply_preset, read by on_chunk
+    std::mutex            m_postLock;   //!< apply_preset's side only
+    rt::Mailbox<Params>   m_pending;    //!< posted by apply_preset, taken by on_chunk
     Params m_active;    //!< playback thread only
 
     std::vector<std::unique_ptr<Channel> > m_chan;

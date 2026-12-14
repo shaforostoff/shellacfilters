@@ -7,6 +7,7 @@
 
 #include "decrackle_core.h"
 #include "decrackle_preset.h"
+#include "mailbox.h"
 #include "resource.h"
 
 #include <memory>
@@ -135,8 +136,8 @@ void build_slots(unsigned channels, unsigned config, std::vector<channel_slot> &
 class dsp_decrackle : public dsp_impl_base_t<dsp_v3> {
 public:
     dsp_decrackle(const dsp_preset & in) {
-        m_pendingParams = decrackle_preset::parse(in);
-        m_activeParams  = m_pendingParams;
+        m_activeParams = decrackle_preset::parse(in);
+        m_pendingParams.post(m_activeParams);
         m_coeffs.compute(m_activeParams, 44100.0);
     }
 
@@ -161,8 +162,10 @@ public:
     bool apply_preset(const dsp_preset & preset) override {
         if (preset.get_owner() != g_get_guid()) return false;
         const DeCrackleParams p = decrackle_preset::parse(preset);
-        std::lock_guard<std::mutex> lock(m_paramLock);
-        m_pendingParams = p;
+        // Writers queue here, on their own side; the playback thread never
+        // touches this lock.
+        std::lock_guard<std::mutex> lock(m_postLock);
+        m_pendingParams.post(p);
         return true;    // no need to tear the DSP down; picked up next chunk
     }
 
@@ -175,10 +178,7 @@ public:
         if (channels == 0 || rate == 0 || frames == 0) return true;
 
         DeCrackleParams params;
-        {
-            std::lock_guard<std::mutex> lock(m_paramLock);
-            params = m_pendingParams;
-        }
+        m_pendingParams.take(params);   // no lock: see rt::Mailbox
 
         const unsigned config = chunk->get_channel_config();
         if (channels != m_channels || rate != m_rate || config != m_config) {
@@ -267,8 +267,8 @@ private:
         }
     }
 
-    std::mutex      m_paramLock;
-    DeCrackleParams m_pendingParams;
+    std::mutex                    m_postLock;        //!< apply_preset's side only
+    rt::Mailbox<DeCrackleParams>  m_pendingParams;   //!< posted by apply_preset, taken by on_chunk
     DeCrackleParams m_activeParams;
     DeCrackleCoeffs m_coeffs;
 

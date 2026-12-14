@@ -18,7 +18,8 @@ add_library(foo_dsp_decrackle SHARED
 )
 
 target_link_libraries(foo_dsp_decrackle PRIVATE fb2k::sdk comctl32)
-target_include_directories(foo_dsp_decrackle PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_include_directories(foo_dsp_decrackle PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}"
+                                                     "${PROJECT_SOURCE_DIR}/common")
 
 # foobar2000 identifies components by file name; it must be exactly this.
 set_target_properties(foo_dsp_decrackle PROPERTIES
