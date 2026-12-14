@@ -404,10 +404,48 @@ private:
         m_wake.notify_one();
     }
 
+    //! While the caller waits on the worker, the worker runs at the caller's
+    //! priority rather than below normal. The audio thread waits in settle(),
+    //! at a Model order move; on a busy two-core machine a below-normal
+    //! worker might not get the CPU to finish its slice for a long time, and
+    //! the audio thread would wait all of it.
+    class Lift {
+    public:
+        explicit Lift(std::thread & t) {
+            if (!t.joinable()) return;
+#if defined(_WIN32)
+            const int p = GetThreadPriority(GetCurrentThread());
+            if (p != THREAD_PRIORITY_ERROR_RETURN && p > THREAD_PRIORITY_BELOW_NORMAL) {
+                m_thread = (HANDLE)t.native_handle();
+                SetThreadPriority(m_thread, p);
+            }
+#elif defined(__APPLE__)
+            m_override = pthread_override_qos_class_start_np(t.native_handle(),
+                                                             QOS_CLASS_USER_INTERACTIVE, 0);
+#endif
+        }
+        ~Lift() {
+#if defined(_WIN32)
+            if (m_thread) SetThreadPriority(m_thread, THREAD_PRIORITY_BELOW_NORMAL);
+#elif defined(__APPLE__)
+            if (m_override) pthread_override_qos_class_end_np(m_override);
+#endif
+        }
+        Lift(const Lift &) = delete;
+        void operator=(const Lift &) = delete;
+    private:
+#if defined(_WIN32)
+        HANDLE m_thread = NULL;
+#elif defined(__APPLE__)
+        pthread_override_t m_override = NULL;
+#endif
+    };
+
     //! Waits for the worker to stop: one slice at most.
     void settle() {
         if (!busy(m_state.load(std::memory_order_acquire))) return;
         m_cancel.store(true, std::memory_order_relaxed);
+        Lift lift(m_thread);
         unpark();
         std::unique_lock<std::mutex> lk(m_mutex);
         m_done.wait(lk, [this] {
