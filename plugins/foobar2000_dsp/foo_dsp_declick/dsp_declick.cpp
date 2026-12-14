@@ -279,14 +279,18 @@ private:
     //! re-converging, and every detection threshold in the core is relative to
     //! that scale.
     //!
-    //! A no-op before the first chunk of the first track, when there is neither
-    //! a pipeline nor anything owed.
+    //! A no-op when nothing has gone in since the pipeline was last reset:
+    //! before the first track, and at the first chunk after a stop, a seek or
+    //! a Bypass. m_owed is 0 only then - anything pushed leaves at least the
+    //! latency owed until a drain, and every drain is followed by a reset - so
+    //! the drain would push `latency` zeros through the model for nothing,
+    //! just ahead of the warm pass.
     //!
     //! A track that ends while the warm start still holds its opening - one
     //! shorter than warmSeconds(), or a seek into its last seconds - is warmed
     //! on what there is and pushed whole, here.
     void finishTrack() {
-        if (m_chan.empty()) return;
+        if (m_chan.empty() || (m_owed == 0 && m_hold.pending() == 0)) return;
         settleHold();
         drainAndEmit();
         for (size_t c = 0; c < m_chan.size(); ++c) m_chan[c]->reset();
