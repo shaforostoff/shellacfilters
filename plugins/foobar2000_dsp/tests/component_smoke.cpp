@@ -166,6 +166,79 @@ bool pumpCounted(dsp::ptr d, size_t frames, size_t first, size_t count,
     return true;
 }
 
+//! A stand-in for a track in a playlist. Declick and Dehum tell tracks apart by
+//! the handle get_cur_file() gives them, and Dehum asks for its location; the
+//! rest is never reached from a DSP.
+class fake_track : public metadb_handle {
+public:
+    explicit fake_track(const char * path) : m_loc(path, 0) {}
+
+    const playable_location & get_location() const override { return m_loc; }
+
+    bool format_title(titleformat_hook *, pfc::string_base &, const service_ptr_t<titleformat_object> &,
+                      titleformat_text_filter *) override { return false; }
+    void metadb_lock() override {}
+    void metadb_unlock() override {}
+    t_filestats get_filestats() const override { return filestats_invalid; }
+    bool is_info_loaded() const override { return false; }
+    bool get_info(file_info &) const override { return false; }
+    bool get_info_locked(const file_info * &) const override { return false; }
+    bool is_info_loaded_async() const override { return false; }
+    bool get_info_async(file_info &) const override { return false; }
+    bool get_info_async_locked(const file_info * &) const override { return false; }
+    void format_title_from_external_info(const file_info &, titleformat_hook *, pfc::string_base &,
+                                         const service_ptr_t<titleformat_object> &,
+                                         titleformat_text_filter *) override {}
+    bool format_title_nonlocking(titleformat_hook *, pfc::string_base &, const service_ptr_t<titleformat_object> &,
+                                 titleformat_text_filter *) override { return false; }
+    void format_title_from_external_info_nonlocking(const file_info &, titleformat_hook *, pfc::string_base &,
+                                                    const service_ptr_t<titleformat_object> &,
+                                                    titleformat_text_filter *) override {}
+    bool get_browse_info(file_info &, t_filetimestamp &) const override { return false; }
+    bool get_browse_info_locked(const file_info * &, t_filetimestamp &) const override { return false; }
+    bool get_info_ref(metadb_info_container::ptr &) const override { return false; }
+    bool get_async_info_ref(metadb_info_container::ptr &) const override { return false; }
+    void get_browse_info_ref(metadb_info_container::ptr &, metadb_info_container::ptr &) const override {}
+    metadb_info_container::ptr get_info_ref() const override { return metadb_info_container::ptr(); }
+    metadb_info_container::ptr get_async_info_ref() const override { return metadb_info_container::ptr(); }
+
+private:
+    playable_location_impl m_loc;
+};
+
+//! `count` stereo 44.1 kHz chunks of `frames` as one track, the last of them
+//! with `lastFlags`. Adds the frames that come out to `outFrames` and the left
+//! channel to `left`.
+bool pumpTrack(dsp::ptr d, const metadb_handle_ptr & track, size_t frames, size_t count,
+               int lastFlags, size_t & outFrames, std::vector<audio_sample> & left) {
+    for (size_t i = 0; i < count; ++i) {
+        dsp_chunk_list_impl list;
+        audio_chunk * c = list.add_item(frames * 2);
+        fillChunk(*c, 2, 44100, frames, i * frames);
+        d->run_abortable(&list, track, (i + 1 == count) ? lastFlags : 0, fb2k::noAbort);
+        for (t_size k = 0; k < list.get_count(); ++k) {
+            const audio_chunk * o = list.get_item(k);
+            if (o->get_channels() != 2 || !chunkIsFinite(*o)) return false;
+            const t_size n = o->get_sample_count();
+            const audio_sample * p = o->get_data();
+            for (t_size f = 0; f < n; ++f) left.push_back(p[2 * f]);
+            outFrames += n;
+        }
+    }
+    return true;
+}
+
+//! The longest run of exact zeros in `x`. The test tone never holds still for
+//! more than a sample, so a run is silence the DSP put there.
+size_t longestZeroRun(const std::vector<audio_sample> & x) {
+    size_t best = 0, run = 0;
+    for (size_t i = 0; i < x.size(); ++i) {
+        run = (x[i] == 0) ? run + 1 : 0;
+        if (run > best) best = run;
+    }
+    return best;
+}
+
 // -- configuration dialog ----------------------------------------------------
 
 //! Records what the dialog pushes back at the host.
@@ -453,6 +526,30 @@ int wmain(int argc, wchar_t ** argv) {
     std::printf("  (reported latency: %.2f ms)\n", latency * 1000.0);
     check(latency >= 0.0 && latency < 1.0, "reports a sane latency");
     check(!instance->need_track_change_mark(), "does not request track change marks");
+
+    // --- a gapless track change -----------------------------------------------
+    // Declick and Dehum notice it through get_cur_file(), not through a track
+    // mark. Declick then drains the first track - keeping back the zeros the
+    // drain pushes through - resets, and warm-starts the second: every frame
+    // must come out exactly once, with no silence where they join. Each track
+    // is longer than Declick's seven-second warm start, so both hold, warm and
+    // hand back.
+    if (std::strncmp(name.get_ptr(), "Declick", 7) == 0
+        || std::strncmp(name.get_ptr(), "Dehum", 5) == 0) {
+        instance->flush();
+        const metadb_handle_ptr a = fb2k::service_new<fake_track>("file://smoke-a.flac");
+        const metadb_handle_ptr b = fb2k::service_new<fake_track>("file://smoke-b.flac");
+        const size_t frames = 1024, count = 400;   // 9.3 s each
+        size_t out = 0;
+        std::vector<audio_sample> left;
+        left.reserve(2 * frames * count + 65536);
+        const bool ran = pumpTrack(instance, a, frames, count, 0, out, left)
+                      && pumpTrack(instance, b, frames, count, dsp::FLUSH, out, left);
+        std::printf("  (two tracks: %zu frames in, %zu out, longest silence %zu samples)\n",
+                    2 * frames * count, out, longestZeroRun(left));
+        check(ran && out == 2 * frames * count, "a gapless track change: every frame out, once");
+        check(ran && longestZeroRun(left) < 16, "... and no silence where the tracks join");
+    }
 
     // --- dsp_v3 live reconfiguration ----------------------------------------
     // Same GUID, a different payload, in the component's own layout: one it
