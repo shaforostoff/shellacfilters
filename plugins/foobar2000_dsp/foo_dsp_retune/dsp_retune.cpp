@@ -139,14 +139,14 @@ public:
         if (retune_output::active()) { standAside(true); return true; }
 
         // Another track than the last chunk's: it starts at 0 %, or at its
-        // RETUNE tag's speed.
+        // RETUNE tag's speed. retune_preset::lastTrack() is left to the main
+        // thread, which sets it when the track is heard: no lock here.
         bool trackChanged = false;
         {
             const dsp_track_t track = get_cur_file();
             if (track.is_valid() && track != m_track) {
                 trackChanged = true;
                 m_track = track;
-                retune_preset::setLastTrack(track);
             }
         }
 

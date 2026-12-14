@@ -41,10 +41,14 @@ void core_remove();
 //! the tag asks for 1 % or more (retune::tagPercent), else 0. Any thread.
 float startPercent(const metadb_handle_ptr & track, bool fromTags);
 
-//! The track the speed was last set for, by the DSP reaching it or the main
-//! window hearing it: a DSP put in the chain part way through that track
-//! keeps the setting rather than starting it afresh. Null once playback is
-//! started anew, so the first track then counts as a new one. Any thread.
+//! The track the speed was last set for, by the main window hearing it
+//! (on_playback_new_track, which also sets the speed): a DSP put in the chain
+//! part way through that track keeps the setting rather than starting it
+//! afresh. Null once playback is started anew, so the first track then counts
+//! as a new one. Read from any thread; set on the main thread only, so the
+//! playback thread never takes its lock - and a DSP made between a track
+//! reaching the chain and its being heard treats it as new, as the DSP that
+//! reached it did, rather than keeping the last track's speed.
 metadb_handle_ptr lastTrack();
 void setLastTrack(const metadb_handle_ptr & track);
 
