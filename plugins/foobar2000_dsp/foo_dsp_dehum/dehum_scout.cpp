@@ -16,6 +16,10 @@
 #include <thread>
 #include <vector>
 
+#ifdef __APPLE__
+#include <pthread.h>
+#endif
+
 namespace dehum_scout {
 
 // Sixty seconds. Measured on 78 rpm tango transfers: a line the prominence
@@ -238,7 +242,20 @@ void work(Scout::State & st, const Job & job) {
     st.ready.store(true, std::memory_order_release);
 }
 
+//! Below the playback thread, and below declick's warm pass, which starts on
+//! the same chunk as this does: a scout is worth having only on CPU time
+//! nobody else needs. On a two-core machine at normal priority it stretched
+//! the warm stall at a track change by about half.
+void lowerPriority() {
+#ifdef _WIN32
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+#elif defined(__APPLE__)
+    pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);
+#endif
+}
+
 void workerMain(Job * job) {
+    lowerPriority();
     {
         std::unique_ptr<Job> owned(job);
         work(*owned->state, *owned);
