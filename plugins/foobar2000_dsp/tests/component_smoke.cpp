@@ -494,6 +494,25 @@ int wmain(int argc, wchar_t ** argv) {
     check(name.length() > 0, "dsp_entry reports a name");
     check(entryService->have_config_popup(), "dsp_entry advertises a config popup");
 
+    // Dehum's scout thread starts in initquit::on_init, as foobar2000 starts
+    // it, so that every instance below registers with it and the track
+    // changes post to it; on_quit stops it at the end. Only Dehum's: the
+    // other components' start-up wants a real foobar2000 behind it.
+    std::vector<initquit::ptr> started;
+    if (std::strncmp(name.get_ptr(), "Dehum", 5) == 0) {
+        for (service_factory_base * f = client->get_service_list(); f != NULL; f = f->__internal__next) {
+            if (f->get_class_guid() != initquit::class_guid) continue;
+            service_ptr_t<service_base> svc;
+            f->instance_create(svc);
+            initquit::ptr q;
+            if (q &= svc) {
+                q->on_init();
+                started.push_back(q);
+            }
+        }
+        check(!started.empty(), "Dehum: starts its scout thread at on_init");
+    }
+
     const GUID dspGuid = entryService->get_guid();
     check(dspGuid != pfc::guid_null, "dsp_entry reports a non-null GUID");
 
@@ -756,6 +775,17 @@ int wmain(int argc, wchar_t ** argv) {
     fromCorrupt.release();
     fromEmpty.release();
     entryService.release();
+
+    // The scout thread has had every track change above posted to it. Stopping
+    // it must not take anything like on_quit's 5 s allowance.
+    if (!started.empty()) {
+        const ULONGLONG t0 = GetTickCount64();
+        for (size_t i = 0; i < started.size(); ++i) started[i]->on_quit();
+        const ULONGLONG ms = GetTickCount64() - t0;
+        std::printf("  (scout thread stopped in %llu ms)\n", ms);
+        check(ms < 1000, "Dehum: on_quit stops the scout thread at once");
+        started.clear();
+    }
     client->services_init(false);
 
     if (g_failures == 0) {
