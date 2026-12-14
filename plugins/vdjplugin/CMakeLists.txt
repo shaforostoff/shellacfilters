@@ -35,7 +35,7 @@ endif()
 # MacAU package does it - a package holding a 1.1.3 Declick that called itself
 # 1.0.1 would be describing its oldest contents rather than itself.
 project(shellacfilters_virtualdj
-        VERSION 1.1.3
+        VERSION 1.1.4
         DESCRIPTION "ShellacFilters DSP plug-ins for VirtualDJ"
         LANGUAGES CXX)
 

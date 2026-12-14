@@ -54,7 +54,7 @@ const int kNumPrograms = 0;
 const int kNumInputs = 2;
 const int kNumOutputs = 2;
 const unsigned long kUniqueId = 'dclk';    //Change this to what the AU identity is!
-const int kVersion = 0x00010103;           //1.1.3, matching the AU. See setVersion().
+const int kVersion = 0x00010104;           //1.1.4, matching the AU. See setVersion().
 
 class Declick :
     public AudioEffectX
