@@ -4174,6 +4174,7 @@ scripts/
   sync_cores.sh                   the same list, for machines with no PowerShell
 common/                           shared by the components; no .cpp of its own
   mailbox.h                       settings hand-off to the audio thread, no lock
+  dsp_channels.h                  one core per channel, and running them on a chunk
 foo_dsp_decrackle/
   decrackle_core.{h,cpp}          the DSP (scalar + SSE2); no foobar2000 or Win32 dependency
   dsp_decrackle.cpp               the foobar2000 DSP service

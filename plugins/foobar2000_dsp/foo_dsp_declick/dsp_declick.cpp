@@ -9,6 +9,7 @@
 #include "resource.h"
 #include "warm_hold.h"
 
+#include "dsp_channels.h"
 #include "mailbox.h"
 
 #include <memory>
@@ -387,23 +388,12 @@ private:
         Config cfg;
         cfg.compute(params, (double)rate);
 
-        std::vector<std::unique_ptr<Channel> > chans;
-        std::vector<Channel *> ptrs;
-        try {
-            for (unsigned c = 0; c < channels; ++c) {
-                std::unique_ptr<Channel> ch(new Channel());
-                ch->configure(cfg);
-                ptrs.push_back(ch.get());
-                chans.push_back(std::move(ch));
-            }
-        } catch (const std::bad_alloc &) {
-            m_hold.clear();
-            m_chan.clear();
+        m_hold.clear();     // it points at the channels about to go
+        if (!dsp_channels::build(m_chan, channels, cfg)) {
             m_channels = 0; m_rate = 0;
             return false;
         }
 
-        m_chan.swap(chans);
         m_cfg = cfg;
         m_channels = channels;
         m_rate = rate;
@@ -416,6 +406,8 @@ private:
         unsigned threads = std::thread::hardware_concurrency();
         if (threads < 1) threads = 1;
         try {
+            std::vector<Channel *> ptrs;
+            for (size_t c = 0; c < m_chan.size(); ++c) ptrs.push_back(m_chan[c].get());
             m_hold.configure(&ptrs[0], channels, cfg, (double)rate, threads, m_warmOn);
         } catch (const std::bad_alloc &) {
             // Without its ring there is no warm start in this format, and the
@@ -443,7 +435,7 @@ private:
     bool m_bypassed = false;
     Config m_cfg;
 
-    std::vector<std::unique_ptr<Channel> > m_chan;
+    dsp_channels::List<Channel> m_chan;
     unsigned m_channels = 0;
     unsigned m_rate = 0;
     unsigned m_config = 0;

@@ -20,10 +20,8 @@
 #include "paraeq_core.h"
 #include "paraeq_preset.h"
 
+#include "dsp_channels.h"
 #include "mailbox.h"
-
-#include <memory>
-#include <vector>
 
 using paraeq::Channel;
 using paraeq::Config;
@@ -107,14 +105,7 @@ public:
 
         {
             scoped_flush_denormals ftz;
-            // Two at a time, which runs their biquads side by side: see
-            // processPair(). Same output as one at a time.
-            unsigned c = 0;
-            for (; c + 1 < channels; c += 2) {
-                Channel::processPair(*m_chan[c], data + c, *m_chan[c + 1], data + c + 1,
-                                     frames, channels);
-            }
-            if (c < channels) m_chan[c]->process(data + c, frames, channels);
+            dsp_channels::processInPlace(m_chan, data, frames);
         }
 
         // While the calibration window is open it needs what this equaliser
@@ -146,20 +137,11 @@ private:
         Config cfg;
         cfg.compute(params, (double)rate);
 
-        std::vector<std::unique_ptr<Channel> > chans;
-        try {
-            for (unsigned c = 0; c < channels; ++c) {
-                std::unique_ptr<Channel> ch(new Channel());
-                ch->configure(cfg);
-                chans.push_back(std::move(ch));
-            }
-        } catch (const std::bad_alloc &) {
-            m_chan.clear();
+        if (!dsp_channels::build(m_chan, channels, cfg)) {
             m_channels = 0; m_rate = 0;
             return false;
         }
 
-        m_chan.swap(chans);
         m_channels = channels;
         m_rate     = rate;
         m_active   = params;
@@ -169,7 +151,7 @@ private:
     rt::SharedMailbox<Params> m_pending;    //!< posted by apply_preset, taken by on_chunk
     Params m_active;    //!< playback thread only
 
-    std::vector<std::unique_ptr<Channel> > m_chan;
+    dsp_channels::List<Channel> m_chan;
     unsigned m_channels = 0;
     unsigned m_rate = 0;
 };
