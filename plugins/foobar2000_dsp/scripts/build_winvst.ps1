@@ -192,7 +192,7 @@ $commonDefines = @(
     '/D', 'VST_FORCE_DEPRECATED'
 )
 $commonFlags = @('/nologo', '/c', '/W3', '/EHsc', '/O2', '/Ot', '/Oi', '/MT',
-                 '/GS', '/Gy', '/fp:precise', '/std:c++17')
+                 '/GS', '/Gy', '/GR-', '/fp:precise', '/std:c++17')
 
 function Get-ArchFlags {
     param([Parameter(Mandatory)] [string] $TargetArch)
