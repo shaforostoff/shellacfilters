@@ -147,7 +147,7 @@ set_target_properties(${_fb2k_targets} PROPERTIES FOLDER "foobar2000 SDK")
 # /wd4996 covers the SDK deliberately calling its own deprecated APIs.
 foreach(_t ${_fb2k_targets})
     if(MSVC)
-        target_compile_options(${_t} PRIVATE /W3 /wd4996)
+        target_compile_options(${_t} PRIVATE /W3 /wd4996 ${FOO_DSP_SIZE_OPTIONS})
     else()
         target_compile_options(${_t} PRIVATE -w)
     endif()

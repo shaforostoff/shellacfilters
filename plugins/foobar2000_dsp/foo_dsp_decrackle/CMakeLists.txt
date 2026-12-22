@@ -29,6 +29,10 @@ set_target_properties(foo_dsp_decrackle PROPERTIES
 
 if(MSVC)
     target_compile_options(foo_dsp_decrackle PRIVATE /W4)
+    # Everything but the core for size; see FOO_DSP_SIZE_OPTIONS.
+    set_source_files_properties(
+        component.cpp config_dialog.cpp decrackle_preset.cpp dsp_decrackle.cpp
+        PROPERTIES COMPILE_OPTIONS "${FOO_DSP_SIZE_OPTIONS}")
     # The resource compiler needs to find resource.h and version.h.
     target_include_directories(foo_dsp_decrackle PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 endif()

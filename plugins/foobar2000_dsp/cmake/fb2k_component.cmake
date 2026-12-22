@@ -105,6 +105,14 @@ function(fb2k_component name display_name)
 
     if(MSVC)
         target_compile_options(${name} PRIVATE /W4)
+        # Everything but the cores and ParaEQ's calibration analysis for size;
+        # see FOO_DSP_SIZE_OPTIONS. That includes the dsp_*.cpp wrappers: they
+        # run once a chunk and leave the samples to the cores.
+        set(_cold ${_sources})
+        list(FILTER _cold INCLUDE REGEX "\\.cpp$")
+        list(FILTER _cold EXCLUDE REGEX "(_core|_calibrate)\\.cpp$")
+        set_source_files_properties(${_cold} PROPERTIES
+            COMPILE_OPTIONS "${FOO_DSP_SIZE_OPTIONS}")
     else()
         # The SDK's interfaces fix the parameter list of every override, so an
         # unused parameter is the norm rather than a mistake.

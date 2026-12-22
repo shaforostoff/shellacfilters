@@ -130,6 +130,14 @@ if(MSVC)
     # Together these take about 7.6% off every component in x64 Release, and
     # nothing off the DSP path: what they remove is unreachable, not slower.
     add_compile_options(/Gw /Zc:inline /GR-)
+
+    # What runs at the speed of a hand or once per track - the SDK, the dialogs,
+    # the presets - is built for size instead. fb2k_sdk.cmake and
+    # fb2k_component.cmake apply this after the options above, which it
+    # overrides; LTCG keeps the choice per function. The cores are not on that
+    # list: they stay at /O2 /Ot, but for the setup code they mark themselves.
+    set(FOO_DSP_SIZE_OPTIONS $<$<CONFIG:Release,RelWithDebInfo,MinSizeRel>:/O1>
+                             $<$<CONFIG:Release,RelWithDebInfo,MinSizeRel>:/Os>)
     # Keep foobar2000 SDK header warnings out of our build log (VS 2019 16.10+).
     if(MSVC_VERSION GREATER_EQUAL 1929)
         add_compile_options(/external:W0)
