@@ -11,6 +11,7 @@
 #define FOO_DSP_COMMON_MAILBOX_H
 
 #include <atomic>
+#include <mutex>
 
 namespace rt {
 
@@ -50,6 +51,25 @@ private:
     std::atomic<unsigned> m_middle;   //!< the slot between, and whether it is newer than the front
     unsigned              m_back;     //!< the writer's
     unsigned              m_front;    //!< the reader's
+};
+
+//! A Mailbox any number of threads may post to. Writers queue on a lock on
+//! their own side; the reader never touches it. What apply_preset, which may
+//! be called from more than one thread, posts a DSP's settings through.
+template <typename T>
+class SharedMailbox {
+public:
+    explicit SharedMailbox(const T & v = T()) : m_box(v) {}
+
+    void post(const T & v) {
+        std::lock_guard<std::mutex> lock(m_lock);
+        m_box.post(v);
+    }
+    bool take(T & out) { return m_box.take(out); }
+
+private:
+    std::mutex m_lock;
+    Mailbox<T> m_box;
 };
 
 } // namespace rt

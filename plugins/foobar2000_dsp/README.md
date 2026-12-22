@@ -4172,6 +4172,8 @@ scripts/
   get_sdk.ps1                     wrapper around fb2k_download_sdk.cmake
   sync_cores.ps1                  mirrors the cores and the VST wrapper out to the other plug-in formats
   sync_cores.sh                   the same list, for machines with no PowerShell
+common/                           shared by the components; no .cpp of its own
+  mailbox.h                       settings hand-off to the audio thread, no lock
 foo_dsp_decrackle/
   decrackle_core.{h,cpp}          the DSP (scalar + SSE2); no foobar2000 or Win32 dependency
   dsp_decrackle.cpp               the foobar2000 DSP service

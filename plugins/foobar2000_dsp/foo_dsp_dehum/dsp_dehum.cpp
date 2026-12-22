@@ -22,7 +22,6 @@
 #include "mailbox.h"
 
 #include <memory>
-#include <mutex>
 #include <vector>
 
 using dehum::Channel;
@@ -77,14 +76,8 @@ public:
 
     bool apply_preset(const dsp_preset & preset) override {
         if (preset.get_owner() != g_get_guid()) return false;
-        bool bypass = false;
-        const Params p = dehum_preset::parse(preset, &bypass);
         Settings s;
-        s.params = p;
-        s.bypass = bypass;
-        // Writers queue here, on their own side; the playback thread never
-        // touches this lock.
-        std::lock_guard<std::mutex> lock(m_postLock);
+        s.params = dehum_preset::parse(preset, &s.bypass);
         m_pending.post(s);
         return true;
     }
@@ -255,8 +248,7 @@ private:
         Params params;
         bool   bypass = false;
     };
-    std::mutex             m_postLock;   //!< apply_preset's side only
-    rt::Mailbox<Settings>  m_pending;    //!< posted by apply_preset, taken by on_chunk
+    rt::SharedMailbox<Settings> m_pending;    //!< posted by apply_preset, taken by on_chunk
     Params m_active;
     bool m_bypassed = false;        //!< playback thread: the last chunk was bypassed
     Config m_cfg;

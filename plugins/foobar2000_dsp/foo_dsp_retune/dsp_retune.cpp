@@ -29,7 +29,7 @@
  *  A new setting arrives through apply_preset and glides in, so dragging the
  *  control in the main window bends the pitch the way a hand on the platter
  *  would rather than switching it. It crosses from the main thread through a
- *  retune::Mailbox: no lock on the playback side, nor anywhere on it.
+ *  rt::SharedMailbox: no lock on the playback side, nor anywhere on it.
  *
  *  The stop button (retune_transport.h) is a small state machine on top:
  *
@@ -62,7 +62,6 @@
 #include "retune_preset.h"
 #include "retune_transport.h"
 
-#include <mutex>
 #include <vector>
 
 using retune::Params;
@@ -119,11 +118,7 @@ public:
     //! and dropping what it holds on every step.
     bool apply_preset(const dsp_preset & preset) override {
         if (preset.get_owner() != g_get_guid()) return false;
-        const Params p = retune_preset::parse(preset);
-        // Writers queue here, on their own side; the playback thread never
-        // touches this lock.
-        std::lock_guard<std::mutex> lock(m_postLock);
-        m_pending.post(p);
+        m_pending.post(retune_preset::parse(preset));
         return true;
     }
 
@@ -341,8 +336,7 @@ private:
         if (c) c->set_data(m_out.data(), made, m_channels, m_rate, m_channelConfig);
     }
 
-    std::mutex               m_postLock;   //!< apply_preset's side only
-    retune::Mailbox<Params>  m_pending;    //!< posted by apply_preset, taken by on_chunk and flush
+    rt::SharedMailbox<Params> m_pending;    //!< posted by apply_preset, taken by on_chunk and flush
 
     // The playback thread's own from here down.
     Params m_params;                //!< the newest taken

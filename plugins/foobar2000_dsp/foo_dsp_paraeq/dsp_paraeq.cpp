@@ -23,7 +23,6 @@
 #include "mailbox.h"
 
 #include <memory>
-#include <mutex>
 #include <vector>
 
 using paraeq::Channel;
@@ -76,11 +75,7 @@ public:
     //! since a fresh Channel starts at its target rather than gliding to it.
     bool apply_preset(const dsp_preset & preset) override {
         if (preset.get_owner() != g_get_guid()) return false;
-        const Params p = paraeq_preset::parse(preset);
-        // Writers queue here, on their own side; the playback thread never
-        // touches this lock.
-        std::lock_guard<std::mutex> lock(m_postLock);
-        m_pending.post(p);
+        m_pending.post(paraeq_preset::parse(preset));
         return true;
     }
 
@@ -171,8 +166,7 @@ private:
         return true;
     }
 
-    std::mutex            m_postLock;   //!< apply_preset's side only
-    rt::Mailbox<Params>   m_pending;    //!< posted by apply_preset, taken by on_chunk
+    rt::SharedMailbox<Params> m_pending;    //!< posted by apply_preset, taken by on_chunk
     Params m_active;    //!< playback thread only
 
     std::vector<std::unique_ptr<Channel> > m_chan;
