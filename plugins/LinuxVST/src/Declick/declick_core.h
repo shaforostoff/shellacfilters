@@ -838,6 +838,21 @@ template <class T> struct CacheAlignedAlloc {
 };
 #endif
 
+//! A stage's transform: M complex points with its work space, twiddles and bit
+//! reversal. A real transform of N = 2M samples is packed two to a point, and
+//! `tw` holds the twiddles of N that unpack it.
+struct Fft {
+    std::vector<double> re, im;       //!< the work, M points
+    std::vector<double> stRe, stIm;   //!< M's twiddles, stage by stage
+    std::vector<double> twRe, twIm;   //!< N's, the first nTw of them
+    std::vector<int>    rev;          //!< bit reversal of M
+
+    void configure(int M, int N, int nTw);
+    void clear();
+    void run(bool inverse);           //!< over re and im; see fftRadix2()
+    size_t heapBytes() const;
+};
+
 class Channel;
 
 //! The carpet key's state; see Config::carpet. Runs at carpetPeak sigma in
@@ -1308,8 +1323,8 @@ private:
     uint64_t m_flSpans = 0, m_flSkipped = 0;
     //! The long-term spectrum for the edge: a 512-point transform of every
     //! fourth block of input, averaged over ~10 s.
-    std::vector<double> m_wSpec, m_wWin, m_wRe, m_wIm, m_wStRe, m_wStIm;
-    std::vector<int>    m_wRev;
+    std::vector<double> m_wSpec, m_wWin;
+    Fft    m_wFft;
     int    m_wBlock = 0;             //!< blocks since the last transform
     double m_wFrames = 0.0;          //!< transforms averaged so far
     double m_wEdge = 0.0;            //!< Hz; 0 until there is enough of them
@@ -1334,10 +1349,7 @@ private:
     double m_bNorm = 1.0;         //!< sum of the squared window over the hops
     std::vector<double> m_bY, m_bD, m_bR;
     std::vector<double> m_bWin;            //!< periodic Hann
-    std::vector<double> m_bRe, m_bIm;      //!< FFT work, N/2 points
-    std::vector<double> m_bTwRe, m_bTwIm;  //!< N's twiddles, for unpacking
-    std::vector<double> m_bStRe, m_bStIm;  //!< N/2's, stage by stage
-    std::vector<int>    m_bRev;            //!< bit reversal of N/2
+    Fft    m_bFft;
     std::vector<double> m_bMag;            //!< kBodyFrames x (m_bM1-m_bM0+1)
     std::vector<double> m_bXRe, m_bXIm;    //!< kBodyFrames x (m_bK1-m_bK0+1)
     //! The median's window, kept sorted, with one place of pad either side
@@ -1371,10 +1383,7 @@ private:
     uint64_t m_fNextHop = 0;      //!< as m_bNextHop
     double m_fNorm = 1.0;         //!< sum of the squared window over the hops
     std::vector<double> m_fWin;            //!< square-root periodic Hann
-    std::vector<double> m_fRe, m_fIm;      //!< FFT work, N/2 points
-    std::vector<double> m_fStRe, m_fStIm;  //!< N/2's twiddles, stage by stage
-    std::vector<double> m_fTwRe, m_fTwIm;  //!< N's, for the packing, k <= N/2
-    std::vector<int>    m_fRev;            //!< bit reversal of N/2
+    Fft    m_fFft;
     std::vector<double> m_fMag;            //!< m_fSlots x (m_dNb + m_fNb)
     std::vector<double> m_fXRe, m_fXIm;    //!< m_fSlots x (m_dNb + m_fNb)
     //! Per bin, the magnitudes of the last fineM frames, kept sorted: a hop
@@ -1436,10 +1445,7 @@ private:
     uint64_t m_mCuts = 0;
     double m_mNorm = 1.0;
     std::vector<double> m_mWin;
-    std::vector<double> m_mRe, m_mIm;
-    std::vector<double> m_mStRe, m_mStIm;
-    std::vector<double> m_mTwRe, m_mTwIm;
-    std::vector<int>    m_mRev;
+    Fft    m_mFft;
     std::vector<double> m_mMag, m_mXRe, m_mXIm;  //!< m_mSlots x m_mNb
     std::vector<double> m_mSorted;   //!< m_mNb x microM, a place of pad either side
     bool   m_mSortedLive = false;  //!< as m_fSortedLive
@@ -1486,10 +1492,7 @@ private:
     uint64_t m_nCuts = 0;
     std::vector<double> m_nY, m_nD, m_nR;
     std::vector<double> m_nWin;
-    std::vector<double> m_nRe, m_nIm;
-    std::vector<double> m_nStRe, m_nStIm;
-    std::vector<double> m_nTwRe, m_nTwIm;
-    std::vector<int>    m_nRev;
+    Fft    m_nFft;
     std::vector<double> m_nP, m_nPb, m_nXRe, m_nXIm;   //!< kFloorFrames x m_nNb
     std::vector<double> m_nRing;     //!< m_nTop x crackleFloorHist
     std::vector<double> m_nSorted;   //!< m_nTop x (crackleFloorHist + 2), padded either side

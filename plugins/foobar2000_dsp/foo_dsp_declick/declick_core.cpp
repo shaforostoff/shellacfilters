@@ -2452,6 +2452,32 @@ static double hannTable(int N, bool root, int hop, double * w) {
     return (norm > 0.0) ? norm : 1.0;
 }
 
+void Fft::configure(int M, int N, int nTw) {
+    re.assign((size_t)M, 0.0);
+    im.assign((size_t)M, 0.0);
+    stRe.assign((size_t)M, 0.0);
+    stIm.assign((size_t)M, 0.0);
+    twRe.assign((size_t)nTw, 0.0);
+    twIm.assign((size_t)nTw, 0.0);
+    rev.assign((size_t)M, 0);
+    fftTables(M, N, nTw, stRe.data(), stIm.data(), rev.data(), twRe.data(), twIm.data());
+}
+
+void Fft::clear() {
+    re.clear(); im.clear(); stRe.clear(); stIm.clear(); twRe.clear(); twIm.clear();
+    rev.clear();
+}
+
+void Fft::run(bool inverse) {
+    fftRadix2(&re[0], &im[0], (int)re.size(), &stRe[0], &stIm[0], inverse,
+              g_kernels->fftPair, g_kernels->fftOne);
+}
+
+size_t Fft::heapBytes() const {
+    return (re.capacity() + im.capacity() + stRe.capacity() + stIm.capacity()
+            + twRe.capacity() + twIm.capacity()) * sizeof(double) + rev.capacity() * sizeof(int);
+}
+
 //! Adds V = vr + i vi, bin k of a real transform of N = 2M, to the M-point
 //! spectrum its inverse takes: bin k takes V + i V e^(2 pi i k/N), and its
 //! mirror N - k the conjugates of both. The Nyquist bin is its own mirror,
@@ -2595,13 +2621,6 @@ void Channel::configure(const Config & cfg) {
         m_bWin.assign((size_t)N, 0.0);
         // The transforms are of N real samples, packed two to a complex one:
         // N/2 points, with the twiddles of N for unpacking.
-        m_bRe.assign((size_t)(N / 2), 0.0);
-        m_bIm.assign((size_t)(N / 2), 0.0);
-        m_bTwRe.assign((size_t)(N / 2), 0.0);
-        m_bTwIm.assign((size_t)(N / 2), 0.0);
-        m_bStRe.assign((size_t)(N / 2), 0.0);
-        m_bStIm.assign((size_t)(N / 2), 0.0);
-        m_bRev.assign((size_t)(N / 2), 0);
         m_bMag.assign((size_t)kBodyFrames * (size_t)nb, 0.0);
         m_bXRe.assign((size_t)kBodyFrames * (size_t)nk, 0.0);
         m_bXIm.assign((size_t)kBodyFrames * (size_t)nk, 0.0);
@@ -2610,7 +2629,7 @@ void Channel::configure(const Config & cfg) {
         m_bMed.assign((size_t)(2 * m_bHalf + 1) + 2, 0.0);
 
         m_bNorm = hannTable(N, false, H, &m_bWin[0]);
-        fftTables(N / 2, N, N / 2, &m_bStRe[0], &m_bStIm[0], &m_bRev[0], &m_bTwRe[0], &m_bTwIm[0]);
+        m_bFft.configure(N / 2, N, N / 2);
 
         const double blockSec = (double)kBlock / cfg.rate;
         int nRate = (int)floor(cfg.bodyRateWin / blockSec + 0.5);
@@ -2669,13 +2688,6 @@ void Channel::configure(const Config & cfg) {
         // The transforms are of N real samples, packed two to a complex one:
         // N/2 points, with the twiddles of N for unpacking. The band can
         // reach the Nyquist bin, N/2, so that table has one place more.
-        m_fRe.assign((size_t)(N / 2), 0.0);
-        m_fIm.assign((size_t)(N / 2), 0.0);
-        m_fStRe.assign((size_t)(N / 2), 0.0);
-        m_fStIm.assign((size_t)(N / 2), 0.0);
-        m_fTwRe.assign((size_t)(N / 2 + 1), 0.0);
-        m_fTwIm.assign((size_t)(N / 2 + 1), 0.0);
-        m_fRev.assign((size_t)(N / 2), 0);
         const size_t nbAll = (size_t)(m_dNb + m_fNb);
         m_fMag.assign((size_t)m_fSlots * nbAll, 0.0);
         m_fXRe.assign((size_t)m_fSlots * nbAll, 0.0);
@@ -2703,7 +2715,7 @@ void Channel::configure(const Config & cfg) {
             for (int i = 0; i < N; ++i) w2 += m_fWin[(size_t)i] * m_fWin[(size_t)i];
             m_dRms = 2.0 / ((double)N * w2);
         }
-        fftTables(N / 2, N, N / 2 + 1, &m_fStRe[0], &m_fStIm[0], &m_fRev[0], &m_fTwRe[0], &m_fTwIm[0]);
+        m_fFft.configure(N / 2, N, N / 2 + 1);
         m_fR.assign(m_bY.size(), 0.0);
     }
 
@@ -2728,13 +2740,6 @@ void Channel::configure(const Config & cfg) {
         m_mSlots = cfg.microM + 2;
         m_mQSlots = cfg.microM + 2;
         m_mWin.assign((size_t)N, 0.0);
-        m_mRe.assign((size_t)(N / 2), 0.0);
-        m_mIm.assign((size_t)(N / 2), 0.0);
-        m_mStRe.assign((size_t)(N / 2), 0.0);
-        m_mStIm.assign((size_t)(N / 2), 0.0);
-        m_mTwRe.assign((size_t)(N / 2 + 1), 0.0);
-        m_mTwIm.assign((size_t)(N / 2 + 1), 0.0);
-        m_mRev.assign((size_t)(N / 2), 0);
         m_mMag.assign((size_t)m_mSlots * (size_t)m_mNb, 0.0);
         m_mXRe.assign((size_t)m_mSlots * (size_t)m_mNb, 0.0);
         m_mXIm.assign((size_t)m_mSlots * (size_t)m_mNb, 0.0);
@@ -2769,7 +2774,7 @@ void Channel::configure(const Config & cfg) {
         }
 
         m_mNorm = hannTable(N, true, m_mH, &m_mWin[0]);
-        fftTables(N / 2, N, N / 2 + 1, &m_mStRe[0], &m_mStIm[0], &m_mRev[0], &m_mTwRe[0], &m_mTwIm[0]);
+        m_mFft.configure(N / 2, N, N / 2 + 1);
     }
 
     // The flank repair: a run list for the block, the corrections aligned with
@@ -2814,13 +2819,8 @@ void Channel::configure(const Config & cfg) {
         const int M = kWideFft;
         m_wSpec.assign((size_t)(M / 2 + 1), 0.0);
         m_wWin.assign((size_t)M, 0.0);
-        m_wRe.assign((size_t)M, 0.0);
-        m_wIm.assign((size_t)M, 0.0);
-        m_wStRe.assign((size_t)M, 0.0);
-        m_wStIm.assign((size_t)M, 0.0);
-        m_wRev.assign((size_t)M, 0);
         hannTable(M, false, M, &m_wWin[0]);
-        fftTables(M, M, 0, &m_wStRe[0], &m_wStIm[0], &m_wRev[0], nullptr, nullptr);
+        m_wFft.configure(M, M, 0);
     }
 
     // The crackle floor stage, sized from crackleFloorN, crackleFloorLo,
@@ -2865,13 +2865,6 @@ void Channel::configure(const Config & cfg) {
         m_nD.assign(ring, 0.0);
         m_nR.assign(ring, 0.0);
         m_nWin.assign((size_t)N, 0.0);
-        m_nRe.assign((size_t)M, 0.0);
-        m_nIm.assign((size_t)M, 0.0);
-        m_nStRe.assign((size_t)M, 0.0);
-        m_nStIm.assign((size_t)M, 0.0);
-        m_nTwRe.assign((size_t)M + 1, 0.0);
-        m_nTwIm.assign((size_t)M + 1, 0.0);
-        m_nRev.assign((size_t)M, 0);
         m_nP.assign((size_t)kFloorFrames * nb, 0.0);
         m_nPb.assign((size_t)kFloorFrames * nb, 0.0);
         m_nXRe.assign((size_t)kFloorFrames * nb, 0.0);
@@ -2915,15 +2908,14 @@ void Channel::configure(const Config & cfg) {
         }
         m_nRefTmp.assign((size_t)(m_nRefB - m_nRefA), 0.0);
         m_nNorm = hannTable(N, false, H, &m_nWin[0]);
-        fftTables(M, N, M + 1, &m_nStRe[0], &m_nStIm[0], &m_nRev[0], &m_nTwRe[0], &m_nTwIm[0]);
+        m_nFft.configure(M, N, M + 1);
         m_nRel = (cfg.crackleFloorRelease > 0.0) ? exp(-(double)H / cfg.rate / cfg.crackleFloorRelease) : 0.0;
     } else {
         m_nN = 0;
         m_nNb = 0;
         m_nTop = 0;
         m_nY.clear(); m_nD.clear(); m_nR.clear(); m_nWin.clear();
-        m_nRe.clear(); m_nIm.clear(); m_nStRe.clear(); m_nStIm.clear();
-        m_nTwRe.clear(); m_nTwIm.clear(); m_nRev.clear();
+        m_nFft.clear();
         m_nP.clear(); m_nPb.clear(); m_nXRe.clear(); m_nXIm.clear();
         m_nRing.clear(); m_nSorted.clear(); m_nFloor.clear(); m_nSaved.clear(); m_nWarm.clear(); m_nG.clear();
         m_nAt.clear();
@@ -3047,30 +3039,23 @@ size_t Channel::heapBytes() const {
             + m_aarev.capacity() + m_rhs.capacity() + m_solve.capacity()
             + m_out.capacity()
             + m_bY.capacity() + m_bD.capacity() + m_bR.capacity() + m_bWin.capacity()
-            + m_bRe.capacity() + m_bIm.capacity() + m_bTwRe.capacity() + m_bTwIm.capacity()
-            + m_bStRe.capacity() + m_bStIm.capacity()
             + m_bMag.capacity() + m_bXRe.capacity() + m_bXIm.capacity()
             + m_bMed.capacity() + m_bRate.capacity() + m_bKey.capacity()
-            + m_fWin.capacity() + m_fRe.capacity() + m_fIm.capacity()
-            + m_fStRe.capacity() + m_fStIm.capacity()
-            + m_fTwRe.capacity() + m_fTwIm.capacity() + m_fMag.capacity()
+            + m_fWin.capacity()
+            + m_fMag.capacity()
             + m_fXRe.capacity() + m_fXIm.capacity()
             + m_fSorted.capacity() + m_fQ.capacity()
             + m_fE.capacity() + m_dE.capacity() + m_fSeg.capacity()
             + m_fR.capacity() + m_fKeep.capacity() + m_fKeepAt.capacity()
             + m_fBo.capacity() + m_fmRing.capacity() + m_fmTmp.capacity()
-            + m_mWin.capacity() + m_mRe.capacity() + m_mIm.capacity()
-            + m_mStRe.capacity() + m_mStIm.capacity()
-            + m_mTwRe.capacity() + m_mTwIm.capacity() + m_mMag.capacity()
+            + m_mWin.capacity()
+            + m_mMag.capacity()
             + m_mXRe.capacity() + m_mXIm.capacity()
             + m_mSorted.capacity() + m_mQ.capacity()
             + m_flGain.capacity() + m_flAcc.capacity() + m_flHpP.capacity() + m_flHpN.capacity()
             + m_stY.capacity() + m_stD.capacity()
-            + m_wSpec.capacity() + m_wWin.capacity() + m_wRe.capacity() + m_wIm.capacity()
-            + m_wStRe.capacity() + m_wStIm.capacity()
+            + m_wSpec.capacity() + m_wWin.capacity()
             + m_nY.capacity() + m_nD.capacity() + m_nR.capacity() + m_nWin.capacity()
-            + m_nRe.capacity() + m_nIm.capacity() + m_nStRe.capacity() + m_nStIm.capacity()
-            + m_nTwRe.capacity() + m_nTwIm.capacity()
             + m_nP.capacity() + m_nPb.capacity() + m_nXRe.capacity() + m_nXIm.capacity()
             + m_nRing.capacity() + m_nSorted.capacity()
             + m_nFloor.capacity() + m_nSaved.capacity() + m_nWarm.capacity() + m_nAt.capacity()
@@ -3087,9 +3072,10 @@ size_t Channel::heapBytes() const {
            + m_pOrd.capacity() * sizeof(int)
            + m_flag.capacity() + m_strong.capacity() + m_stS.capacity() + m_dRun.capacity()
            + m_runs.capacity() * sizeof(int)
-           + (m_bRev.capacity() + m_bCount.capacity() + m_fRev.capacity()
-              + m_mRev.capacity() + m_flRun.capacity() + m_flOrder.capacity() + m_wRev.capacity()
-              + m_nRev.capacity()) * sizeof(int);
+           + (m_bCount.capacity()
+              + m_flRun.capacity() + m_flOrder.capacity()) * sizeof(int)
+           + m_wFft.heapBytes() + m_bFft.heapBytes() + m_fFft.heapBytes() + m_mFft.heapBytes()
+           + m_nFft.heapBytes();
 }
 
 bool Channel::retune(const Config & cfg) {
@@ -4314,14 +4300,14 @@ void Channel::bandwidthBlock() {
     if (++m_wBlock < 4) return;
     m_wBlock = 0;
     const int M = kWideFft;
-    double * re = &m_wRe[0];
-    double * im = &m_wIm[0];
+    double * re = &m_wFft.re[0];
+    double * im = &m_wFft.im[0];
     const double * x = &m_dry[(size_t)m_pad];
     for (int i = 0; i < M; ++i) {
-        re[m_wRev[(size_t)i]] = x[i] * m_wWin[(size_t)i];
-        im[m_wRev[(size_t)i]] = 0.0;
+        re[m_wFft.rev[(size_t)i]] = x[i] * m_wWin[(size_t)i];
+        im[m_wFft.rev[(size_t)i]] = 0.0;
     }
-    fftRadix2(re, im, M, &m_wStRe[0], &m_wStIm[0], false, g_kernels->fftPair, g_kernels->fftOne);
+    m_wFft.run(false);
     const double hop = 4.0 * (double)kBlock;
     const double tenS = 10.0 * m_cfg.rate / hop;
     m_wFrames += 1.0;
@@ -5171,12 +5157,12 @@ void Channel::crackleFloorHop(uint64_t start) {
     }
     const int N = m_nN, H = m_nH, M = N / 2, nb = m_nNb, m0 = m_nM0;
     const size_t mask = m_nMask, nbs = (size_t)nb;
-    double * re = &m_nRe[0];
-    double * im = &m_nIm[0];
+    double * re = &m_nFft.re[0];
+    double * im = &m_nFft.im[0];
     const double * win = &m_nWin[0];
-    const int * rev = &m_nRev[0];
-    const double * twRe = &m_nTwRe[0];
-    const double * twIm = &m_nTwIm[0];
+    const int * rev = &m_nFft.rev[0];
+    const double * twRe = &m_nFft.twRe[0];
+    const double * twIm = &m_nFft.twIm[0];
     {
         const double * y = &m_nY[0];
         for (int i = 0; i < M; ++i) {
@@ -5185,7 +5171,7 @@ void Channel::crackleFloorHop(uint64_t start) {
             im[rev[i]] = y[(at + 1) & mask] * win[2 * i + 1];
         }
     }
-    fftRadix2(re, im, M, &m_nStRe[0], &m_nStIm[0], false, g_kernels->fftPair, g_kernels->fftOne);
+    m_nFft.run(false);
     const int slot = m_nSlot;
     double * P = &m_nP[(size_t)slot * nbs];
     double * xr = &m_nXRe[(size_t)slot * nbs];
@@ -5372,7 +5358,7 @@ void Channel::crackleFloorHop(uint64_t start) {
     }
     if (!any) return;
     ++m_nCuts;
-    fftRadix2(re, im, M, &m_nStRe[0], &m_nStIm[0], true, g_kernels->fftPair, g_kernels->fftOne);
+    m_nFft.run(true);
     const double g = 1.0 / ((double)N * m_nNorm);
     double * r = &m_nR[0];
     const uint64_t from = start - 2 * (uint64_t)H;
@@ -5519,24 +5505,24 @@ void Channel::bodyHop(uint64_t start) {
     const int nb = m_bM1 - m_bM0 + 1;
     const int nk = m_bK1 - m_bK0 + 1;
     const double beta = (nk > 0) ? m_bBeta : 0.0;
-    const double * twRe = &m_bTwRe[0];
-    const double * twIm = &m_bTwIm[0];
+    const double * twRe = &m_bFft.twRe[0];
+    const double * twIm = &m_bFft.twIm[0];
 
     if (beta <= 0.0) {
         m_bHist = 0;           // the history has a hole; start it again
     } else {
         // The newest frame.
-        double * re = &m_bRe[0];
-        double * im = &m_bIm[0];
+        double * re = &m_bFft.re[0];
+        double * im = &m_bFft.im[0];
         const double * y = &m_bY[0];
         const double * win = &m_bWin[0];
-        const int * rev = &m_bRev[0];
+        const int * rev = &m_bFft.rev[0];
         for (int i = 0; i < M; ++i) {
             const size_t at = (size_t)(start + 2 * (uint64_t)i);
             re[rev[i]] = y[at & mask] * win[2 * i];
             im[rev[i]] = y[(at + 1) & mask] * win[2 * i + 1];
         }
-        fftRadix2(re, im, M, &m_bStRe[0], &m_bStIm[0], false, g_kernels->fftPair, g_kernels->fftOne);
+        m_bFft.run(false);
         // X[k] = E + e^(-2 pi i k / N) O, with E and O the transforms of the
         // even and odd samples: (Z[k] + Z*[M-k]) / 2 and (Z[k] - Z*[M-k]) / 2i.
         const int slot = m_bSlot;
@@ -5603,7 +5589,7 @@ void Channel::bodyHop(uint64_t start) {
                 any = true;
             }
             if (any) {
-                fftRadix2(re, im, M, &m_bStRe[0], &m_bStIm[0], true, g_kernels->fftPair, g_kernels->fftOne);
+                m_bFft.run(true);
                 const double g = 1.0 / ((double)N * m_bNorm);
                 double * r = &m_bR[0];
                 const uint64_t from = start - 2 * (uint64_t)H;
@@ -5737,19 +5723,19 @@ void Channel::fineHop(uint64_t start) {
         return;
     }
     const int M = N / 2;
-    double * re = &m_fRe[0];
-    double * im = &m_fIm[0];
+    double * re = &m_fFft.re[0];
+    double * im = &m_fFft.im[0];
     const double * y = &m_bY[0];
     const double * win = &m_fWin[0];
-    const int * rev = &m_fRev[0];
-    const double * twRe = &m_fTwRe[0];
-    const double * twIm = &m_fTwIm[0];
+    const int * rev = &m_fFft.rev[0];
+    const double * twRe = &m_fFft.twRe[0];
+    const double * twIm = &m_fFft.twIm[0];
     for (int i = 0; i < M; ++i) {
         const size_t at = (size_t)(start + 2 * (uint64_t)i);
         re[rev[i]] = y[at & mask] * win[2 * i];
         im[rev[i]] = y[(at + 1) & mask] * win[2 * i + 1];
     }
-    fftRadix2(re, im, M, &m_fStRe[0], &m_fStIm[0], false, g_kernels->fftPair, g_kernels->fftOne);
+    m_fFft.run(false);
     const uint64_t f = m_fFrame++;
     const size_t nbs = (size_t)nb;
     const size_t slot = (size_t)(f % (uint64_t)S), sl = slot * nbs;
@@ -5902,7 +5888,7 @@ void Channel::fineHop(uint64_t start) {
     }
     if (anyD) ++m_dCuts;
     if (!any) return;
-    fftRadix2(re, im, M, &m_fStRe[0], &m_fStIm[0], true, g_kernels->fftPair, g_kernels->fftOne);
+    m_fFft.run(true);
     // The packed bins above are twice what the inverse of M points wants, so
     // the 1/M it is missing is a 1/N here, as in bodyHop().
     const double g = 1.0 / ((double)N * m_fNorm);
@@ -5977,20 +5963,20 @@ void Channel::microHop(uint64_t start) {
         return;
     }
     const int M = N / 2;
-    double * re = &m_mRe[0];
-    double * im = &m_mIm[0];
+    double * re = &m_mFft.re[0];
+    double * im = &m_mFft.im[0];
     const double * y = &m_bY[0];
     const double * fr = &m_fR[0];
     const double * win = &m_mWin[0];
-    const int * rev = &m_mRev[0];
-    const double * twRe = &m_mTwRe[0];
-    const double * twIm = &m_mTwIm[0];
+    const int * rev = &m_mFft.rev[0];
+    const double * twRe = &m_mFft.twRe[0];
+    const double * twIm = &m_mFft.twIm[0];
     for (int i = 0; i < M; ++i) {
         const size_t at = (size_t)(start + 2 * (uint64_t)i);
         re[rev[i]] = (y[at & mask] - fr[at & mask]) * win[2 * i];
         im[rev[i]] = (y[(at + 1) & mask] - fr[(at + 1) & mask]) * win[2 * i + 1];
     }
-    fftRadix2(re, im, M, &m_mStRe[0], &m_mStIm[0], false, g_kernels->fftPair, g_kernels->fftOne);
+    m_mFft.run(false);
     const uint64_t f = m_mFrame++;
     const size_t nbs = (size_t)nb;
     const size_t slot = (size_t)(f % (uint64_t)S), sl = slot * nbs;
@@ -6054,7 +6040,7 @@ void Channel::microHop(uint64_t start) {
     }
     if (!any) return;
     ++m_mCuts;
-    fftRadix2(re, im, M, &m_mStRe[0], &m_mStIm[0], true, g_kernels->fftPair, g_kernels->fftOne);
+    m_mFft.run(true);
     const double g = 1.0 / ((double)N * m_mNorm);
     double * r = &m_bR[0];
     for (int i = 0; i < M; ++i) {
