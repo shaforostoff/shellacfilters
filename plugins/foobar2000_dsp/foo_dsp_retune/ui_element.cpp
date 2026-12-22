@@ -32,24 +32,11 @@
 #include "retune_panel.h"
 #include "retune_preset.h"
 
-#include <vector>
+#include "dsp_element.h"
 
 using retune::Params;
 
 namespace {
-
-class retune_element_instance;
-
-//! Identity of the element in a saved layout; not the DSP's.
-GUID element_guid() {
-    // {E3CF6372-2587-41D4-B82D-0B14DFBFF046}
-    static const GUID g =
-        { 0xe3cf6372, 0x2587, 0x41d4, { 0xb8, 0x2d, 0x0b, 0x14, 0xdf, 0xbf, 0xf0, 0x46 } };
-    return g;
-}
-
-//! Every live element. Main thread only.
-std::vector<retune_element_instance *> g_live;
 
 //! The track playing now (or paused), if any.
 metadb_handle_ptr now_playing() {
@@ -58,63 +45,54 @@ metadb_handle_ptr now_playing() {
     return track;
 }
 
-class retune_element_instance : public ui_element_instance,
+class retune_element_instance : public dsp_element::Instance<retune_element_instance, Params>,
                                 public retune_panel::Host {
 public:
-    retune_element_instance(ui_element_config::ptr, ui_element_instance_callback_ptr cb)
-        : m_callback(cb), m_panel(*this)
+    explicit retune_element_instance(ui_element_instance_callback_ptr cb)
+        : Instance(cb), m_panel(*this)
     {
         m_engaged = retune_preset::core_read(m_params);
     }
 
+    ~retune_element_instance() { noLongerLive(); }
+
+    //! Identity of the element in a saved layout; not the DSP's.
+    static GUID elementGuid() {
+        // {E3CF6372-2587-41D4-B82D-0B14DFBFF046}
+        static const GUID g =
+            { 0xe3cf6372, 0x2587, 0x41d4, { 0xb8, 0x2d, 0x0b, 0x14, 0xdf, 0xbf, 0xf0, 0x46 } };
+        return g;
+    }
+
+    //! The minimum height has room for the fields with the key buttons under
+    //! them.
+    static const dsp_element::Info & info() {
+        static const dsp_element::Info i = {
+            "Retune",
+            "Speed control for the Retune DSP: speed and pitch together, as a "
+            "turntable running fast or slow, in per cent and cents. Edits the DSP "
+            "chain directly, so it shows and changes the same setting as "
+            "Preferences / Playback / DSP Manager.",
+            200, 58, 420, 72
+        };
+        return i;
+    }
+
+    static GUID dspGuid() { return retune_preset::guid(); }
+    static Params parsePreset(const dsp_preset & p) { return retune_preset::parse(p); }
+
     void initialize_window(HWND parent) {
         RECT rc = { 0, 0, 0, 0 };
         m_panel.create(parent, rc, 0, m_params.percent);
-        g_live.push_back(this);
+        nowLive();
         onTrack(now_playing());
     }
 
-    ~retune_element_instance() {
-        for (size_t i = 0; i < g_live.size(); ++i) {
-            if (g_live[i] == this) { g_live.erase(g_live.begin() + i); break; }
-        }
-    }
-
-    // -- ui_element_instance -------------------------------------------------
-
     fb2k::hwnd_t get_wnd() override { return m_panel.wnd(); }
 
-    void set_configuration(ui_element_config::ptr) override {}
-    ui_element_config::ptr get_configuration() override {
-        return ui_element_config::g_create_empty(get_guid());
-    }
-
-    GUID get_guid() override { return element_guid(); }
-    GUID get_subclass() override { return ui_element_subclass_dsp; }
-
-    ui_element_min_max_info get_min_max_info() override {
-        int dpi = 96;
-        const HDC dc = GetDC(NULL);
-        if (dc) {
-            const int y = GetDeviceCaps(dc, LOGPIXELSY);
-            if (y > 0) dpi = y;
-            ReleaseDC(NULL, dc);
-        }
-        ui_element_min_max_info info;
-        info.m_min_width  = (t_uint32)MulDiv(200, dpi, 96);
-        // Room for the fields with the key buttons under them.
-        info.m_min_height = (t_uint32)MulDiv(58,  dpi, 96);
-        return info;
-    }
-
-    void notify(const GUID & what, t_size, const void *, t_size) override {
-        if (what == ui_element_notify_colors_changed ||
-            what == ui_element_notify_font_changed)
-        {
-            m_panel.refreshTheme();
-        } else if (what == ui_element_notify_edit_mode_changed) {
-            m_panel.refreshEditMode();
-        }
+    void onNotify(bool theme) {
+        if (theme) m_panel.refreshTheme();
+        else       m_panel.refreshEditMode();
     }
 
     // -- retune_panel::Host --------------------------------------------------
@@ -143,28 +121,10 @@ public:
     }
 
     bool panelColor(retune_panel::Color what, COLORREF & out) override {
-        if (!m_callback.is_valid()) return false;
-        GUID which;
-        switch (what) {
-            case retune_panel::kColorBackground: which = ui_color_background; break;
-            case retune_panel::kColorText:       which = ui_color_text;       break;
-            case retune_panel::kColorSelection:  which = ui_color_selection;  break;
-            default: return false;
-        }
-        t_ui_color col = 0;
-        if (!m_callback->query_color(which, col)) return false;
-        out = (COLORREF)col;
-        return true;
+        return queryColor(what, out);
     }
-
-    HFONT panelFont() override {
-        if (!m_callback.is_valid()) return NULL;
-        return (HFONT)m_callback->query_font_ex(ui_font_default);
-    }
-
-    bool panelLayoutEditMode() override {
-        return m_callback.is_valid() && m_callback->is_edit_mode_enabled();
-    }
+    HFONT panelFont() override { return queryFont(); }
+    bool panelLayoutEditMode() override { return layoutEditMode(); }
 
     bool panelTransport() override { return true; }
 
@@ -216,86 +176,14 @@ public:
         m_panel.setKeySteps(have, down, up);
     }
 
-    void bumpFocus() {
-        if (m_panel.wnd()) SetFocus(m_panel.wnd());
-    }
-
 private:
-    ui_element_instance_callback_ptr m_callback;
-    retune_panel::Panel              m_panel;
-    Params                           m_params = Params::defaults();
-    bool                             m_engaged = false;
+    retune_panel::Panel m_panel;
 };
 
-class retune_element : public ui_element_v2 {
-public:
-    GUID get_guid() override { return element_guid(); }
-    GUID get_subclass() override { return ui_element_subclass_dsp; }
-    void get_name(pfc::string_base & out) override { out = "Retune"; }
-
-    bool get_description(pfc::string_base & out) override {
-        out = "Speed control for the Retune DSP: speed and pitch together, as a "
-              "turntable running fast or slow, in per cent and cents. Edits the DSP "
-              "chain directly, so it shows and changes the same setting as "
-              "Preferences / Playback / DSP Manager.";
-        return true;
-    }
-
-    ui_element_instance_ptr instantiate(fb2k::hwnd_t parent,
-                                        ui_element_config::ptr cfg,
-                                        ui_element_instance_callback_ptr cb) override
-    {
-        service_ptr_t<retune_element_instance> item =
-            new service_impl_t<retune_element_instance>(cfg, cb);
-        item->initialize_window(parent);
-        return item;
-    }
-
-    ui_element_config::ptr get_default_configuration() override {
-        return ui_element_config::g_create_empty(get_guid());
-    }
-
-    ui_element_children_enumerator_ptr enumerate_children(ui_element_config::ptr) override {
-        return NULL;
-    }
-
-    t_uint32 get_flags() override { return KFlagHavePopupCommand | KFlagSupportsBump; }
-
-    bool bump() override {
-        if (g_live.empty()) return false;
-        g_live.back()->bumpFocus();
-        return true;
-    }
-
-    bool get_popup_specs(ui_size & defSize, pfc::string_base & title) override {
-        defSize.cx = 420;
-        defSize.cy = 72;
-        title = "Retune";
-        return true;
-    }
-};
-
-static service_factory_single_t<retune_element> g_retune_element_factory;
-
-class retune_chain_watch : public dsp_config_callback {
-public:
-    void on_core_settings_change(const dsp_chain_config & chain) override {
-        if (g_live.empty()) return;
-        Params p = Params::defaults();
-        bool engaged = false;
-        for (t_size i = 0; i < chain.get_count(); ++i) {
-            if (chain.get_item(i).get_owner() == retune_preset::guid()) {
-                p = retune_preset::parse(chain.get_item(i));
-                engaged = true;
-                break;
-            }
-        }
-        std::vector<retune_element_instance *> live = g_live;
-        for (size_t i = 0; i < live.size(); ++i) live[i]->onChainChanged(p, engaged);
-    }
-};
-
-static service_factory_single_t<retune_chain_watch> g_retune_chain_watch_factory;
+static service_factory_single_t<dsp_element::Element<retune_element_instance> >
+    g_retune_element_factory;
+static service_factory_single_t<dsp_element::ChainWatch<retune_element_instance> >
+    g_retune_chain_watch_factory;
 
 //! The track whose key the buttons are for: each new one, tags edited while
 //! it plays, and none once playback stops for good.
@@ -341,8 +229,7 @@ private:
     }
 
     static void tell(const metadb_handle_ptr & track) {
-        std::vector<retune_element_instance *> live = g_live;
-        for (size_t i = 0; i < live.size(); ++i) live[i]->onTrack(track);
+        retune_element_instance::each([&](retune_element_instance & e) { e.onTrack(track); });
     }
 };
 

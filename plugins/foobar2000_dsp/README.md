@@ -4176,6 +4176,7 @@ common/                           shared by the components; no .cpp of its own
   mailbox.h                       settings hand-off to the audio thread, no lock
   dsp_channels.h                  one core per channel, and running them on a chunk
   dsp_chain.h                     finds and rewrites a DSP's preset in the chain
+  dsp_element.h                   base of the UI elements that edit the DSP chain
   slider_dialog.h                 the slider dialog of Declick and Dehum
 foo_dsp_decrackle/
   decrackle_core.{h,cpp}          the DSP (scalar + SSE2); no foobar2000 or Win32 dependency
