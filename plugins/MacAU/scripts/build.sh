@@ -144,8 +144,14 @@ fi
 #
 # C++20 because AudioUnitSDK 1.3 needs it (std::span, requires-clauses). The
 # cores and the wrappers are C++11 and do not care.
+#
+# -fno-rtti: nothing here or in the SDK uses dynamic_cast or typeid. On macOS it
+# also stops a typed catch from matching what a system library throws, such as
+# bad_alloc from operator new (llvm-project issue 66117). That is safe here
+# because AUSDK_Catch ends in catch (...): the host sees -1 rather than
+# kAudio_MemFullError. Do not catch a system exception by type in this build.
 
-cxxflags="-std=c++20 -O2 -fvisibility=hidden -Wno-deprecated-declarations"
+cxxflags="-std=c++20 -O2 -fvisibility=hidden -fno-rtti -Wno-deprecated-declarations"
 frameworks="-framework AudioToolbox -framework CoreAudio -framework CoreFoundation"
 
 # Any Objective-C++ beside a wrapper is that plug-in's editor. ParaEQ has one -

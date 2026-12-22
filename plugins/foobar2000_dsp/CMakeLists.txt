@@ -182,6 +182,10 @@ if(APPLE)
     # PDB there. scripts/build_release_macos.sh pulls it out into a .dSYM and
     # strips the shipped binary, so it costs the component nothing on disk.
     add_compile_options($<$<NOT:$<CONFIG:Debug>>:-g>)
+    # No -fno-rtti, though /GR- is on in the MSVC branch: on macOS it stops a
+    # typed catch from matching what a system library or the host throws
+    # (llvm-project issue 66117), and the bad_alloc that the components
+    # catch would then end the host.
     # FOO_DSP_ARCH is not consulted: the x86_64 slice stays on the compiler's
     # baseline, and the code that can use AVX picks it at run time.
 endif()

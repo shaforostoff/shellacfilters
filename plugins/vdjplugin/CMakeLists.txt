@@ -164,6 +164,10 @@ else()
     # No -ffast-math, ever. Both cores are tuned numerically and the verify
     # suites in ../foobar2000_dsp/tests compare them to the bit; reassociation
     # breaks that and nothing here is fast-math bound anyway.
+    # No -fno-rtti, though /GR- is on in the MSVC branch: on macOS it stops a
+    # typed catch from matching what a system library throws
+    # (llvm-project issue 66117), and the bad_alloc that the wrappers
+    # catch would then end the host.
     add_compile_options(-O2 -g -Wall -Wextra -Wno-unused-parameter -fno-fast-math)
 endif()
 
