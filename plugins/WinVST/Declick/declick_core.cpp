@@ -2478,6 +2478,17 @@ size_t Fft::heapBytes() const {
             + twRe.capacity() + twIm.capacity()) * sizeof(double) + rev.capacity() * sizeof(int);
 }
 
+//! The size of a ring that holds `n`: a power of two, so that its index wraps
+//! with a mask.
+static size_t pow2AtLeast(size_t n) {
+    size_t p = 1;
+    while (p < n) p <<= 1;
+    return p;
+}
+
+template <class V>
+static void zero(V & v) { std::fill(v.begin(), v.end(), typename V::value_type()); }
+
 //! Adds V = vr + i vi, bin k of a real transform of N = 2M, to the M-point
 //! spectrum its inverse takes: bin k takes V + i V e^(2 pi i k/N), and its
 //! mirror N - k the conjugates of both. The Nyquist bin is its own mirror,
@@ -2597,8 +2608,7 @@ void Channel::configure(const Config & cfg) {
         // Rings, a power of two that holds the delay and the sample being
         // pushed - the oldest frame being cut starts inside that. Sized from
         // N, not from whether the stage is on, like the rest of the envelope.
-        size_t ring = 1;
-        while (ring < (size_t)Config::bodyDelay(N) + 1) ring <<= 1;
+        const size_t ring = pow2AtLeast((size_t)Config::bodyDelay(N) + 1);
         m_bMask = ring - 1;
         const double binHz = cfg.rate / (double)N;
         m_bHalf = (int)floor(8.0 * (double)N / 2048.0 + 0.5);
@@ -2702,8 +2712,7 @@ void Channel::configure(const Config & cfg) {
         // The mid stage's run flags by hop: back to the hop before the cut
         // frame, which trails the newest by m_fD hops, with room to spare.
         {
-            size_t slots = 1;
-            while (slots < (size_t)(2 * (m_fD + N / m_fH + 4))) slots <<= 1;
+            const size_t slots = pow2AtLeast((size_t)(2 * (m_fD + N / m_fH + 4)));
             m_dRun.assign(slots, 0);
             m_dAmp.assign(slots, 0.0f);
             m_dRunMask = slots - 1;
@@ -2751,8 +2760,7 @@ void Channel::configure(const Config & cfg) {
         {
             const int fH = cfg.fineN / 4;
             const int back = (N / 2 + cfg.microM * m_mH + cfg.fineN) / (fH > 0 ? fH : 1) + 8;
-            size_t slots = 1;
-            while (slots < (size_t)(2 * back)) slots <<= 1;
+            const size_t slots = pow2AtLeast((size_t)(2 * back));
             m_fKeep.assign(slots, 0.0);
             m_fKeepAt.assign(slots, 0);
             m_fKeepMask = slots - 1;
@@ -2833,8 +2841,7 @@ void Channel::configure(const Config & cfg) {
         const int H = N / 4, M = N / 2;
         m_nN = N;
         m_nH = H;
-        size_t ring = 1;
-        while (ring < (size_t)Config::bodyDelay(N) + 1) ring <<= 1;
+        const size_t ring = pow2AtLeast((size_t)Config::bodyDelay(N) + 1);
         m_nMask = ring - 1;
         const double binHz = cfg.rate / (double)N;
         // The band ramps in over the half octave below crackleFloorLo: the
@@ -2929,16 +2936,14 @@ void Channel::configure(const Config & cfg) {
         const int K = cfg.lowKeepHalf, taps = 2 * K + 1;
         const int b = (int)kBlock;
         const size_t D = (size_t)(b * ((K + cfg.lowKeepCap + cfg.lowKeepWin + b - 1) / b));
-        size_t ring = 1;
-        while (ring < D + (size_t)taps + 2 * (size_t)cfg.lowKeepWin + (size_t)cfg.lowKeepCap + 2) ring <<= 1;
+        const size_t ring = pow2AtLeast(D + (size_t)taps + 2 * (size_t)cfg.lowKeepWin + (size_t)cfg.lowKeepCap + 2);
         m_kMask = ring - 1;
         m_kY.assign(ring, 0.0);
         m_kD.assign(ring, 0.0);
         m_kRm.assign(ring, 0.0);
         m_kAcc.assign(ring, 0.0);
         m_kS.assign(ring, 0);
-        size_t pend = 1;
-        while (pend < (size_t)cfg.lowKeepWin + (size_t)cfg.lowKeepCap + 4) pend <<= 1;
+        const size_t pend = pow2AtLeast((size_t)cfg.lowKeepWin + (size_t)cfg.lowKeepCap + 4);
         m_kPMask = pend - 1;
         m_kPend.assign(pend, KeepRun());
         m_kFir.assign((size_t)taps, 0.0);
@@ -2968,8 +2973,7 @@ void Channel::configure(const Config & cfg) {
         const int D = cfg.popD, half = 6 * D, taps = 2 * half + 1;
         m_pD = D;
         m_pHalf = half;
-        size_t ring = 1;
-        while (ring < (size_t)cfg.popLatency + (size_t)taps + (size_t)D + 1) ring <<= 1;
+        const size_t ring = pow2AtLeast((size_t)cfg.popLatency + (size_t)taps + (size_t)D + 1);
         m_pMask = ring - 1;
         m_pY.assign(ring, 0.0);
         m_pDry.assign(ring, 0.0);
@@ -3145,16 +3149,16 @@ bool Channel::adoptWarm(const WarmState & s) {
 }
 
 void Channel::resetPath() {
-    std::fill(m_win.begin(), m_win.end(), 0.0);
-    std::fill(m_dry.begin(), m_dry.end(), 0.0);
-    std::fill(m_in.begin(), m_in.end(), 0.0);
-    std::fill(m_shBand.begin(), m_shBand.end(), 0.0);
+    zero(m_win);
+    zero(m_dry);
+    zero(m_in);
+    zero(m_shBand);
     for (int i = 0; i < 8; ++i) m_shZ[i] = 0.0;
     m_shSigHint = 0.0;
-    std::fill(m_full.begin(), m_full.end(), 0.0);
-    std::fill(m_flag.begin(), m_flag.end(), (uint8_t)0);
-    std::fill(m_strong.begin(), m_strong.end(), (uint8_t)0);
-    std::fill(m_madRing.begin(), m_madRing.end(), 0.0);
+    zero(m_full);
+    zero(m_flag);
+    zero(m_strong);
+    zero(m_madRing);
     m_madPos = 0;
     m_madFull = false;
     m_nruns = 0;
@@ -3172,12 +3176,12 @@ void Channel::resetPath() {
     m_reclamped = 0;
     m_tailFrom = 1 << 30;
     m_blocks = 0;
-    std::fill(m_bY.begin(), m_bY.end(), 0.0);
-    std::fill(m_bD.begin(), m_bD.end(), 0.0);
-    std::fill(m_bR.begin(), m_bR.end(), 0.0);
-    std::fill(m_bCount.begin(), m_bCount.end(), 0);
-    std::fill(m_bRate.begin(), m_bRate.end(), 0.0);
-    std::fill(m_bKey.begin(), m_bKey.end(), 0.0);
+    zero(m_bY);
+    zero(m_bD);
+    zero(m_bR);
+    zero(m_bCount);
+    zero(m_bRate);
+    zero(m_bKey);
     m_bT = 0;
     m_bNextHop = (uint64_t)m_bN;
     m_bHist = 0;
@@ -3190,11 +3194,11 @@ void Channel::resetPath() {
     m_bBeta = 0.0;
     m_cBlk = 0;
     m_cOpen = 0;
-    std::fill(m_nY.begin(), m_nY.end(), 0.0);
-    std::fill(m_nD.begin(), m_nD.end(), 0.0);
-    std::fill(m_nR.begin(), m_nR.end(), 0.0);
+    zero(m_nY);
+    zero(m_nD);
+    zero(m_nR);
     std::fill(m_nG.begin(), m_nG.end(), 1.0);
-    std::fill(m_nSaved.begin(), m_nSaved.end(), 0.0);
+    zero(m_nSaved);
     m_nT = 0;
     m_nNextHop = (uint64_t)m_nN;
     m_nHist = 0;
@@ -3206,20 +3210,20 @@ void Channel::resetPath() {
     m_nHasSaved = false;
     m_nKeep = false;
     m_nCuts = 0;
-    std::fill(m_kY.begin(), m_kY.end(), 0.0);
-    std::fill(m_kD.begin(), m_kD.end(), 0.0);
-    std::fill(m_kRm.begin(), m_kRm.end(), 0.0);
-    std::fill(m_kAcc.begin(), m_kAcc.end(), 0.0);
-    std::fill(m_kS.begin(), m_kS.end(), (uint8_t)0);
+    zero(m_kY);
+    zero(m_kD);
+    zero(m_kRm);
+    zero(m_kAcc);
+    zero(m_kS);
     m_kT = 0;
     m_kLen = 0;
     m_kPeak = 0.0;
     m_kHead = m_kTail = 0;
-    std::fill(m_pY.begin(), m_pY.end(), 0.0);
-    std::fill(m_pDry.begin(), m_pDry.end(), 0.0);
-    std::fill(m_pR.begin(), m_pR.end(), 0.0);
-    std::fill(m_pLow.begin(), m_pLow.end(), 0.0);
-    std::fill(m_pClk.begin(), m_pClk.end(), 0.0f);
+    zero(m_pY);
+    zero(m_pDry);
+    zero(m_pR);
+    zero(m_pLow);
+    zero(m_pClk);
     m_pT = 0;
     m_pNext = (uint64_t)m_pHalf;
     // The first frame decides the stream's first gaps: it starts with as many
@@ -3227,17 +3231,17 @@ void Channel::resetPath() {
     m_pFill = (int)kPopN - (int)kPopLmax - (int)kPopP - (int)kPopH;
     m_pJ0 = -(int64_t)m_pFill;
     m_pFires = 0;
-    std::fill(m_dRun.begin(), m_dRun.end(), (uint8_t)0);
-    std::fill(m_dAmp.begin(), m_dAmp.end(), 0.0f);
+    zero(m_dRun);
+    zero(m_dAmp);
     m_dCuts = 0;
     m_fNextHop = (uint64_t)m_fN;
     m_fHist = 0;
     m_fFrame = 0;
-    std::fill(m_fR.begin(), m_fR.end(), 0.0);
-    std::fill(m_fKeep.begin(), m_fKeep.end(), 0.0);
-    std::fill(m_fKeepAt.begin(), m_fKeepAt.end(), (uint64_t)0);
+    zero(m_fR);
+    zero(m_fKeep);
+    zero(m_fKeepAt);
     std::fill(m_fBo.begin(), m_fBo.end(), 1.0);
-    std::fill(m_fmRing.begin(), m_fmRing.end(), 0.0);
+    zero(m_fmRing);
     m_fmPos = m_fmHave = m_fmN = 0;
     m_fmAcc[0] = m_fmAcc[1] = 0.0;
     m_fmFloor[0] = m_fmFloor[1] = 0.0;
@@ -3245,7 +3249,7 @@ void Channel::resetPath() {
     m_mHist = 0;
     m_mFrame = 0;
     m_mCuts = 0;
-    std::fill(m_flAcc.begin(), m_flAcc.end(), 0.0);
+    zero(m_flAcc);
     m_flN = 0;
     m_flEnd = -(1 << 30);
     m_flSince = 1 << 30;
@@ -3253,7 +3257,7 @@ void Channel::resetPath() {
     m_stHave = false;
     m_flSpans = 0;
     m_flSkipped = 0;
-    std::fill(m_wSpec.begin(), m_wSpec.end(), 0.0);
+    zero(m_wSpec);
     m_wBlock = 0;
     m_wFrames = 0.0;
     m_wEdge = 0.0;
@@ -3272,8 +3276,8 @@ void Channel::resetCarpet() {
 }
 
 void Channel::resetFloorHistory() {
-    std::fill(m_nFloor.begin(), m_nFloor.end(), 0.0);
-    std::fill(m_nAt.begin(), m_nAt.end(), (uint64_t)0);
+    zero(m_nFloor);
+    zero(m_nAt);
     m_nHave = 0;
     m_nPos = 0;
     m_nTaken = 0;
