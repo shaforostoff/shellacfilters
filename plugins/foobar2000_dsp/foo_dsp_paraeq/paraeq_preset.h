@@ -43,6 +43,16 @@ void core_write(const paraeq::Params & params, bool insertIfAbsent);
 //! Takes the equaliser out of the DSP chain entirely.
 void core_remove();
 
+//! `p` with the room calibration's suggestion on the Reverb cut band and
+//! everything else left where it was.
+inline paraeq::Params withReverbCut(paraeq::Params p, double frequency, double q, double gainDb) {
+    p.lmfFrequency = (float)frequency;
+    p.lmfQ         = (float)q;
+    p.lmfGain      = (float)gainDb;
+    p.sanitize();
+    return p;
+}
+
 } // namespace paraeq_preset
 
 #ifdef _WIN32

@@ -93,15 +93,9 @@ void apply_calibration(void * ctx, double frequency, double q, double gainDb)
 {
     dialog_state * st = (dialog_state *)ctx;
     if (!st->editor) return;
-    Params p = st->editor->params();
-    p.lmfFrequency = (float)frequency;
-    p.lmfQ         = (float)q;
-    p.lmfGain      = (float)gainDb;
-    p.sanitize();
+    const Params p = paraeq_preset::withReverbCut(st->editor->params(), frequency, q, gainDb);
     st->editor->setParams(p);
-    dsp_preset_impl preset;
-    paraeq_preset::make(p, preset);
-    st->callback->on_preset_changed(preset);
+    st->host->editorParamsChanged(p);
 }
 
 
@@ -125,9 +119,7 @@ INT_PTR CALLBACK dialog_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
         case IDC_DEFAULTS:
             if (HIWORD(wp) == BN_CLICKED && st->editor) {
                 st->editor->setParams(Params::defaults());
-                dsp_preset_impl preset;
-                paraeq_preset::make(Params::defaults(), preset);
-                st->callback->on_preset_changed(preset);
+                st->host->editorParamsChanged(Params::defaults());
                 SetFocus(st->editor->wnd());
                 return TRUE;
             }
