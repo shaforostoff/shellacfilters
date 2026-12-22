@@ -5,6 +5,8 @@
 #include "stdafx.h"
 #include "paraeq_preset.h"
 
+#include "dsp_chain.h"
+
 using paraeq::Params;
 
 namespace paraeq_preset {
@@ -74,41 +76,22 @@ Params parse(const dsp_preset & in) {
 }
 
 bool core_read(Params & out) {
-    out = Params::defaults();
-
-    dsp_config_manager::ptr api;
-    if (!dsp_config_manager::tryGet(api)) return false;
-
     dsp_preset_impl preset;
-    if (!api->core_query_dsp(guid(), preset)) return false;
-
+    out = Params::defaults();
+    if (!dsp_chain::query(guid(), preset)) return false;
     out = parse(preset);
     return true;
 }
 
 void core_write(const Params & params, bool insertIfAbsent) {
-    dsp_config_manager::ptr api;
-    if (!dsp_config_manager::tryGet(api)) return;
-
     dsp_preset_impl preset;
     make(params, preset);
-
-    if (!insertIfAbsent) {
-        dsp_preset_impl existing;
-        if (!api->core_query_dsp(guid(), existing)) return;
-    }
-
-    // Replaces in place where the equaliser already sits in the chain, so the
-    // user's ordering against the other components survives an edit. Only the
-    // first insertion has to pick a position, and last is right for an
-    // equaliser: the restoration components ahead of it are removing defects,
-    // and there is no sense equalising a click that is about to be repaired.
-    api->core_enable_dsp(preset, dsp_config_manager::default_insert_last);
+    // Last is right for a first insertion: the restoration components ahead of
+    // the equaliser are removing defects, and there is no sense equalising a
+    // click that is about to be repaired.
+    dsp_chain::write(preset, insertIfAbsent);
 }
 
-void core_remove() {
-    dsp_config_manager::ptr api;
-    if (dsp_config_manager::tryGet(api)) api->core_disable_dsp(guid());
-}
+void core_remove() { dsp_chain::remove(guid()); }
 
 } // namespace paraeq_preset

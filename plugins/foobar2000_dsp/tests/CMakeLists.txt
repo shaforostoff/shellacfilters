@@ -480,6 +480,7 @@ add_executable(preset_roundtrip
 
 target_include_directories(preset_roundtrip PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../common"
     "${CMAKE_CURRENT_SOURCE_DIR}/../foo_dsp_declick"
     "${CMAKE_CURRENT_SOURCE_DIR}/../foo_dsp_decrackle"
     "${CMAKE_CURRENT_SOURCE_DIR}/../foo_dsp_dehum"
