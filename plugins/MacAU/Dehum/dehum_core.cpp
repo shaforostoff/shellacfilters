@@ -272,6 +272,11 @@ scoped_flush_denormals::~scoped_flush_denormals() {
 // Params / Config
 // ---------------------------------------------------------------------------
 
+// Setup from here on, run once per format or track: built for size by MSVC.
+#if defined(_MSC_VER) && !defined(__clang__)
+#pragma optimize("s", on)
+#endif
+
 void Params::sanitize() {
     if (!(sensitivity >= 0.0f)) sensitivity = 0.0f;
     if (sensitivity > 1.0f) sensitivity = 1.0f;
@@ -391,6 +396,10 @@ void Config::compute(const Params & pIn, double rate) {
     trackClampHz = 2.0;
 }
 
+#if defined(_MSC_VER) && !defined(__clang__)
+#pragma optimize("", on)   // back to the command line's
+#endif
+
 // ---------------------------------------------------------------------------
 // Median
 // ---------------------------------------------------------------------------
@@ -450,6 +459,11 @@ void sortedReplaceAt(double * buf, int n, int at, double v) {
 // ---------------------------------------------------------------------------
 // Channel
 // ---------------------------------------------------------------------------
+
+// Setup from here on, run once per format or track: built for size by MSVC.
+#if defined(_MSC_VER) && !defined(__clang__)
+#pragma optimize("s", on)
+#endif
 
 Channel::Channel() {
     m_cfg.compute(Params::defaults(), 44100.0);
@@ -607,6 +621,10 @@ void Channel::syncManual() {
         clearHistory();
     }
 }
+
+#if defined(_MSC_VER) && !defined(__clang__)
+#pragma optimize("", on)   // back to the command line's
+#endif
 
 // ---------------------------------------------------------------------------
 // Oscillators
@@ -1264,6 +1282,11 @@ double besselI0(double x) {
 
 }  // namespace
 
+// Setup from here on, run once per format or track: built for size by MSVC.
+#if defined(_MSC_VER) && !defined(__clang__)
+#pragma optimize("s", on)
+#endif
+
 //! Design the halfband cascade.
 //!
 //! Stage s runs at rate R and keeps every other sample, so what folds onto the
@@ -1344,6 +1367,10 @@ void Channel::clearDecimator() {
     if (!m_hbZ.empty()) memset(&m_hbZ[0], 0, m_hbZ.size() * sizeof(double));
     for (int i = 0; i < (int)kDecimMaxStages; ++i) m_hbPhase[i] = 0;
 }
+
+#if defined(_MSC_VER) && !defined(__clang__)
+#pragma optimize("", on)   // back to the command line's
+#endif
 
 //! `n` full rate samples through the cascade, and whatever comes out of the
 //! bottom of it into the analysis window. One in every m_cfg.decim does.
