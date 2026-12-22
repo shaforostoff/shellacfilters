@@ -911,6 +911,7 @@ public:
     //! envelope for its caller to replace on the next line - 2.1 MB of it, on
     //! whatever thread the caller happened to be.
     Channel();
+    ~Channel();   //!< in the .cpp: inline, its member vectors are kilobytes at every use
 
     void configure(const Config & cfg);
     void reset();

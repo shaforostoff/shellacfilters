@@ -2005,6 +2005,11 @@ void allowWideKernels(bool allow) { g_kernels = pickKernels(allow); }
 
 // ---------------------------------------------------------------------------
 
+// Setup from here on, run once per format or track: built for size by MSVC.
+#if defined(_MSC_VER) && !defined(__clang__)
+#pragma optimize("s", on)
+#endif
+
 int Params::snapOrder(int order) {
     if (order < 96) return 64;
     if (order < 192) return 128;
@@ -2305,6 +2310,10 @@ void Config::compute(const Params & pIn, double sampleRate) {
     if (maxBlock < (int)kBlock) maxBlock = (int)kBlock;
 }
 
+#if defined(_MSC_VER) && !defined(__clang__)
+#pragma optimize("", on)   // back to the command line's
+#endif
+
 // ---------------------------------------------------------------------------
 
 bool levinson(const double * r, int order, double * a) {
@@ -2402,17 +2411,6 @@ bool solveBandedToeplitz(const double * d, int band, double * b, int n,
 
 // ---------------------------------------------------------------------------
 
-//! Allocation-free, deliberately: configure() is what sizes the buffers, and
-//! every caller builds a Channel only to configure it on the very next line.
-//! Running configure() here as well meant each Channel first allocated a whole
-//! 44.1 kHz envelope - 2.1 MB of it - before the config it would actually run
-//! at was known. dsp_declick builds its Channels inside on_chunk(), so that was
-//! 2.1 MB per channel of allocation on the audio thread, which is the one thing
-//! the envelope in Config exists to prevent.
-Channel::Channel() {
-    m_cfg.compute(Params::defaults(), 44100.0);
-}
-
 //! A real transform of N samples packed into M = N/2 points (or, for the
 //! wide spectrum, M complex points): the stage twiddles and bit reversal of
 //! M, and nTw twiddles of N for unpacking.
@@ -2504,6 +2502,26 @@ static inline void packBin(double * re, double * im, const int * rev, int M, int
         re[mr] += vr + ui;
         im[mr] += ur - vi;
     }
+}
+
+// Ahead of the marks below: MSVC built for size inlines every vector's
+// destructor here, which makes this one four times as big.
+Channel::~Channel() {}
+
+// Setup from here on, run once per format or track: built for size by MSVC.
+#if defined(_MSC_VER) && !defined(__clang__)
+#pragma optimize("s", on)
+#endif
+
+//! Allocation-free, deliberately: configure() is what sizes the buffers, and
+//! every caller builds a Channel only to configure it on the very next line.
+//! Running configure() here as well meant each Channel first allocated a whole
+//! 44.1 kHz envelope - 2.1 MB of it - before the config it would actually run
+//! at was known. dsp_declick builds its Channels inside on_chunk(), so that was
+//! 2.1 MB per channel of allocation on the audio thread, which is the one thing
+//! the envelope in Config exists to prevent.
+Channel::Channel() {
+    m_cfg.compute(Params::defaults(), 44100.0);
 }
 
 //! MSVC note (VS 2017 15.9, cl 19.16.27051): of the loops here that fill the
@@ -3283,6 +3301,10 @@ void Channel::resetFloorHistory() {
     m_nTaken = 0;
     m_nEarly = 0;
 }
+
+#if defined(_MSC_VER) && !defined(__clang__)
+#pragma optimize("", on)   // back to the command line's
+#endif
 
 void Channel::setUnitModel() {
     const int order = m_cfg.order;
