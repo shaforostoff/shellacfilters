@@ -126,6 +126,16 @@ void usage() {
         "  --fano1 <x>        ... and where it is fully open (default 1.2)\n"
         "  --fano-first <s>   Before carpet-min, from this many seconds on, by the runs\n"
         "                     so far (default 0.5)\n"
+        "  --surface <0|1>    The surface key: opens the body, fine and crackle floor\n"
+        "                     stages and the flank repair where the noise floor itself is\n"
+        "                     spiky and stands close under the music (default 1)\n"
+        "  --surface-k0 <x>   Kurtosis of the quiet frames where it starts to open (default 4.6)\n"
+        "  --surface-k1 <x>   ... where it is fully open (default 5)\n"
+        "  --surface-off <x>  ... and below which it shuts (default 3.5)\n"
+        "  --surface-l0 <dB>  Their level re the mean where it starts to open (default -16)\n"
+        "  --surface-l1 <dB>  ... and where it is fully open (default -15)\n"
+        "  --surface-win <s>  Seconds of history (default 60)\n"
+        "  --surface-min <s>  Seconds before it may open (default 5)\n"
         "  --pop <0|1>        The low pop stage: isolated pulses below ~1.2 kHz,\n"
         "                     taken out by interpolation at ~2.76 kHz (default 1)\n"
         "  --pop-t <x>        Sigma the pulse must explain (default 10)\n"
@@ -291,6 +301,12 @@ const ConfigFlag kConfigFlags[] = {
     DBL("--carpet-rate1",          carpetRate1),
     DBL("--carpet-warm",           carpetWarm),
     INT("--carpet-min",            carpetMin),
+    INT("--surface",               surface),
+    DBL("--surface-k0",            surfaceK0),
+    DBL("--surface-k1",            surfaceK1),
+    DBL("--surface-off",           surfaceOff),
+    DBL("--surface-win",           surfaceWin),
+    DBL("--surface-min",           surfaceMin),
     DBL_LATE("--wmax",             wienerMax),
     INT_LATE("--rerepair",         rerepair),
     INT_LATE("--dip",              dip),
@@ -320,6 +336,8 @@ int main(int argc, char ** argv) {
     bool delta = false, quiet = false;
     std::vector<std::pair<const ConfigFlag *, float> > flags;   // in the order given
     float warmStart = 0.0f;
+    declick::Config cfg;
+    float surfaceL0 = (float)cfg.surfaceL0, surfaceL1 = (float)cfg.surfaceL1;   // negative dB, so not in the table
     for (int i = 3; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--delta") { delta = true; continue; }
@@ -337,6 +355,8 @@ int main(int argc, char ** argv) {
         ++i;
         if (const ConfigFlag * f = findFlag(a)) flags.push_back(std::make_pair(f, v));
         else if (a == "--warm-start") warmStart = v;
+        else if (a == "--surface-l0") surfaceL0 = v;
+        else if (a == "--surface-l1") surfaceL1 = v;
         else if (a == "-s") params.sensitivity = v;
         else if (a == "-e") params.extent = v;
         else if (a == "-l") params.maxLengthMs = v;
@@ -358,7 +378,8 @@ int main(int argc, char ** argv) {
     const unsigned channels = audio.channels;
     const size_t frames = audio.frames();
 
-    declick::Config cfg;
+    cfg.surfaceL0 = surfaceL0;
+    cfg.surfaceL1 = surfaceL1;
     const auto apply = [&](bool late) {
         for (const auto & s : flags) {
             if (s.first->late != late || s.second < 0.0f) continue;
@@ -514,6 +535,13 @@ int main(int argc, char ** argv) {
         if (cfg.carpet) {
             printf("  carpet: key open over %.1f%% of the stream\n",
                    seen ? 100.0 * (double)(carpetOpen * declick::kBlock) / (double)seen : 0.0);
+        }
+        // The surface key, likewise.
+        if (cfg.surfaceHist > 0) {
+            uint64_t open = 0;
+            for (unsigned c = 0; c < channels; ++c) open += chans[c]->surfaceOpenBlocks();
+            printf("  surface: key open over %.1f%% of the stream\n",
+                   seen ? 100.0 * (double)(open * declick::kBlock) / (double)seen : 0.0);
         }
         // The mid stage: fine-stage frames it cut something from.
         if (cfg.mid && cfg.fine) {

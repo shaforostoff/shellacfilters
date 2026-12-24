@@ -528,6 +528,41 @@ struct Config {
     double fanoFirst    = 0.5;       //!< seconds
     int    fanoBlocks   = 1;         //!< repair blocks per bin, from the rate
 
+    //! The surface key. Not user-facing; declick_cli sweeps it as --surface,
+    //! --surface-k0, --surface-k1, --surface-off, --surface-l0, --surface-l1,
+    //! --surface-win and --surface-min.
+    //! Where the crackle is fine and dense enough to be the noise floor, few of
+    //! its clicks stand out of the residual, so the keys above, which count
+    //! those, stay shut. What gives it away is the quiet between the notes:
+    //! hiss there is Gaussian (kurtosis 3), such a floor is spiky (4.5 and up),
+    //! and it stands close under the music. So this takes the input at
+    //! surfaceLo .. surfaceHi in frames of ~46 ms, the power and the kurtosis
+    //! of each, over the last surfaceWin seconds. Of the quietest surfaceQ of
+    //! those frames, K is the median kurtosis, and L the median power in dB
+    //! over the mean of all. The key ramps in with K over surfaceK0 ..
+    //! surfaceK1 times L over surfaceL0 .. surfaceL1, both at once: dense
+    //! playing lifts L too, but there K is low. Then it keeps the most it has
+    //! reached until K falls below surfaceOff, never over L's ramp as it
+    //! stands. It may open once surfaceMin seconds are in, and while the window
+    //! fills K counts for up to surfaceWarm less.
+    //! It opens what the body key opens, the body stage included, but not the
+    //! low pop stage, which took music there. Under a quieter floor than
+    //! surfaceL0 the body stage took music at 1-2 kHz. For the measurements,
+    //! see the README, "Crackle that is the noise floor: the surface key".
+    int    surface      = 1;
+    double surfaceLo    = 1500.0;    //!< Hz
+    double surfaceHi    = 4500.0;
+    double surfaceWin   = 60.0;      //!< seconds
+    double surfaceQ     = 0.2;
+    double surfaceK0    = 4.6;       //!< kurtosis where it starts to open
+    double surfaceK1    = 5.0;       //!< ... and where it is fully open
+    double surfaceOff   = 3.5;       //!< ... and below which it shuts
+    double surfaceL0    = -16.0;     //!< dB, the floor's level where it starts to open
+    double surfaceL1    = -15.0;     //!< ... and where it is fully open
+    double surfaceWarm  = 0.5;       //!< K / (1 + this x the window's empty share)
+    double surfaceMin   = 5.0;       //!< seconds
+    int    surfaceHist  = 0;         //!< frames in surfaceWin, from the rate; 0 off
+
     //! The crackle floor stage (named `denoise` in b525d0a7f). On by default,
     //! with no control of its own in the plug-ins. declick_cli turns it off
     //! with --crackle-floor 0 and sweeps --crackle-floor-lo, -hi, -beta, -min,
@@ -777,7 +812,9 @@ struct Config {
             && crackleFloorTilt == o.crackleFloorTilt
             && shape == o.shape && shapeK == o.shapeK
             && pop == o.pop && popD == o.popD
-            && lowKeep == o.lowKeep && lowKeepHz == o.lowKeepHz;
+            && lowKeep == o.lowKeep && lowKeepHz == o.lowKeepHz
+            && surfaceHist == o.surfaceHist
+            && surfaceLo == o.surfaceLo && surfaceHi == o.surfaceHi;
     }
 };
 
@@ -877,29 +914,47 @@ struct Carpet {
     double fRing[kCarpetMax] = {};
 };
 
+//! The surface key's state, its history apart; see Config::surface. The band's
+//! filter; the frame being taken, its sums of the 2nd and 4th powers and its
+//! blocks so far; the ring's place and fill; frames since the key was last
+//! worked out; the most the two ramps have reached; the key.
+struct Surface {
+    double z[8] = {};
+    double e2 = 0.0, e4 = 0.0;
+    int    blk = 0;
+    int    pos = 0, have = 0;
+    int    since = 0;
+    double held = 0.0;
+    double key = 0.0;
+};
+
 //! What a warm pass keeps (see Channel::beginWarm()), held apart from the
 //! channel that ran it: Channel::saveWarm() fills it, Channel::adoptWarm()
 //! starts a channel from it as from the warmed channel itself. For a host
 //! that goes on streaming the channel it warmed and still starts others warm
 //! afterwards - VirtualDJ's, which catches that channel up with the play head
-//! and swaps it in - without a third channel to hold the pass. A few kB: the
-//! carpet key's two rings and the crackle floor ceiling.
+//! and swaps it in - without a third channel to hold the pass. ~20 kB: the
+//! carpet key's two rings, the surface key's and the crackle floor ceiling.
 class WarmState {
 public:
     WarmState() {}
     //! Holds a pass, which adoptWarm() will take.
     bool valid() const { return m_valid; }
     void clear() { m_valid = false; }
-    size_t heapBytes() const { return m_nWarm.capacity() * sizeof(double); }
+    size_t heapBytes() const {
+        return m_nWarm.capacity() * sizeof(double) + m_sfRing.capacity() * sizeof(float);
+    }
 
 private:
     friend class Channel;
     bool   m_valid = false;
     Config m_cfg;
     Carpet m_c;
+    Surface m_sf;
     uint64_t m_warmBlocks = 0;
     uint64_t m_nWarmT = 0;
     std::vector<double> m_nWarm;
+    std::vector<float> m_sfRing;
 };
 
 //! One independent channel of processing.
@@ -1085,6 +1140,9 @@ public:
     //! Diagnostics for the carpet key: repair blocks it was open in, and its
     //! value now, 0..1. See Config::carpet.
     uint64_t carpetOpenBlocks() const { return m_cOpen; }
+    //! The same of the surface key, and the key as it stands.
+    uint64_t surfaceOpenBlocks() const { return m_sfOpen; }
+    double surfaceKey() const { return m_sf.key; }
     double carpetKey() const { return m_c.key; }
 
     //! Diagnostics for the micro stage: frames it took something from. See
@@ -1147,6 +1205,9 @@ private:
     double fanoKey(double K, double F, double wf) const;
     //! The Fano factor of n bins whose counts sum to s1, their squares to s2.
     static double fanoOf(double s1, double s2, double n);
+    //! The surface key, once per repair block; see Config::surface.
+    void surfaceBlock();
+    void surfaceKeyNow();
     //! A finished sample: into the crackle floor stage if it is on, else out.
     void finishSample(double y, double d);
     //! A sample past the crackle floor stage: into the low pop stage if it is
@@ -1461,6 +1522,16 @@ private:
     int    m_cBlk = 0;
     Carpet m_c;
     uint64_t m_cOpen = 0;
+
+    //! The surface key; see Config::surface. Its band's four biquads; its
+    //! state; the frames' powers, their kurtoses and room to select in, each
+    //! surfaceHist long; repair blocks it was open in; the cut's strength by
+    //! the body key alone, which is what the low pop stage goes by.
+    double m_sfB[20] = {};
+    Surface m_sf;
+    std::vector<float> m_sfRing;
+    uint64_t m_sfOpen = 0;
+    double m_bOwn = 0.0;
 
     //! The crackle floor stage; see Config::crackleFloor. Rings of the finished
     //! audio (m_nY), its dry counterpart (m_nD) and what the stage removes

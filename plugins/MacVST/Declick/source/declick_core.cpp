@@ -2098,6 +2098,24 @@ int Config::fineDelay(int n) const {
     return (w > fineM) ? w : fineM;
 }
 
+//! A band lo .. hi Hz as two high-pass and two low-pass biquads, fourth-order
+//! Butterworth each way: RBJ sections, b0 b1 b2 a1 a2 each, into B[20].
+static void bandSections(double * B, double lo, double hi, double fs) {
+    const double pi = 3.14159265358979323846;
+    const double qs[2] = {0.5411961001461970, 1.3065629648763766};
+    for (int sct = 0; sct < 4; ++sct, B += 5) {
+        const bool high = sct < 2;
+        const double w0 = 2.0 * pi * (high ? lo : hi) / fs;
+        const double c = cos(w0), al = sin(w0) / (2.0 * qs[sct & 1]);
+        const double a0 = 1.0 + al;
+        B[0] = (high ? 0.5 * (1.0 + c) : 0.5 * (1.0 - c)) / a0;
+        B[1] = (high ? -(1.0 + c) : (1.0 - c)) / a0;
+        B[2] = B[0];
+        B[3] = -2.0 * c / a0;
+        B[4] = (1.0 - al) / a0;
+    }
+}
+
 double Config::warmSeconds() const {
     if (crackleFloor) return 1.0 + crackleFloorWin;
     return (double)(carpetMin + 1);
@@ -2129,6 +2147,7 @@ void Config::compute(const Params & pIn, double sampleRate) {
         pop          = 0;
         carpet       = 0;
         carpetFano   = 0;
+        surface      = 0;
     }
     // Deep top-band cleaning: the fine and micro stages' clip as up to 1.1.3.
     // Neither sizes anything, so it retunes live.
@@ -2248,6 +2267,13 @@ void Config::compute(const Params & pIn, double sampleRate) {
     // 88.2 and 96.
     fanoBlocks = (int)floor(sampleRate / 44100.0 + 0.5);
     if (fanoBlocks < 1) fanoBlocks = 1;
+    // The surface key's frames are four of those. Its band has to fit.
+    surfaceHist = 0;
+    if (surface && surfaceLo > 0.0 && surfaceHi > surfaceLo && surfaceHi < 0.45 * sampleRate) {
+        surfaceHist = (int)(surfaceWin * sampleRate / (double)(4 * fanoBlocks * (int)kBlock));
+        if (surfaceHist < 16) surfaceHist = 16;
+        if (surfaceHist > 1 << 14) surfaceHist = 1 << 14;
+    }
 
     // The fine stage's frames span ~2.9 ms at any rate: the power of two
     // nearest 0.0029 * rate. A sample is final once the frame D hops after
@@ -2578,6 +2604,10 @@ void Channel::configure(const Config & cfg) {
     // same every block. Build it once here - sized to the envelope like
     // everything else, so a later reconfigure does not allocate.
     m_hann.assign(need, 0.0);
+
+    // The surface key: the ring's powers and kurtoses, and room to select in.
+    m_sfRing.assign(3 * (size_t)cfg.surfaceHist, 0.0f);
+    if (cfg.surfaceHist > 0) bandSections(m_sfB, cfg.surfaceLo, cfg.surfaceHi, cfg.rate);
 
     // The shape fit: three shapes of at most kShapeMax either side, the same
     // through the model, and per-block scratch, all at the envelope.
@@ -3096,6 +3126,7 @@ size_t Channel::heapBytes() const {
            + m_runs.capacity() * sizeof(int)
            + (m_bCount.capacity()
               + m_flRun.capacity() + m_flOrder.capacity()) * sizeof(int)
+           + m_sfRing.capacity() * sizeof(float)
            + m_wFft.heapBytes() + m_bFft.heapBytes() + m_fFft.heapBytes() + m_mFft.heapBytes()
            + m_nFft.heapBytes();
 }
@@ -3123,7 +3154,7 @@ void Channel::beginWarm() {
     m_warming = true;
 }
 
-//! What the warm pass counted for the carpet key stays, and stands still for
+//! What the warm pass counted for the carpet and surface keys stays, and stands still for
 //! the m_warmBlocks repair blocks it covers. Its crackle floor caps the
 //! stage's for the m_nWarmT samples it saw; the stage's history starts again.
 void Channel::endWarm() {
@@ -3136,14 +3167,16 @@ void Channel::endWarm() {
     resetFloorHistory();
 }
 
-//! What endWarm() keeps: the carpet key's state, its m_warmBlocks, and the
-//! floor ceiling. The caller has checked that the ceilings are one size.
+//! What endWarm() keeps: the carpet and surface keys' state, their
+//! m_warmBlocks, and the floor ceiling. The caller has checked that the ceilings are one size.
 template <class To, class From>
 void Channel::copyWarm(To & to, const From & w) {
     to.m_c = w.m_c;
     to.m_warmBlocks = w.m_warmBlocks;
     to.m_nWarmT = w.m_nWarmT;
     std::copy(w.m_nWarm.begin(), w.m_nWarm.end(), to.m_nWarm.begin());
+    to.m_sf = w.m_sf;
+    std::copy(w.m_sfRing.begin(), w.m_sfRing.end(), to.m_sfRing.begin());
 }
 
 //! "Taken nothing since" is m_seen, which resetPath() zeroes and every
@@ -3152,6 +3185,7 @@ bool Channel::saveWarm(WarmState & s) const {
     s.m_valid = false;
     if (m_warming || m_seen != 0) return false;
     if (s.m_nWarm.size() != m_nWarm.size()) s.m_nWarm.assign(m_nWarm.size(), 0.0);
+    if (s.m_sfRing.size() != m_sfRing.size()) s.m_sfRing.assign(m_sfRing.size(), 0.0f);
     copyWarm(s, *this);
     s.m_cfg = m_cfg;
     s.m_valid = true;
@@ -3161,7 +3195,8 @@ bool Channel::saveWarm(WarmState & s) const {
 bool Channel::adoptWarm(const WarmState & s) {
     reset();
     if (!s.m_valid || !m_cfg.structurallyEquals(s.m_cfg)
-        || m_nWarm.size() != s.m_nWarm.size()) return false;
+        || m_nWarm.size() != s.m_nWarm.size()
+        || m_sfRing.size() != s.m_sfRing.size()) return false;
     copyWarm(*this, s);
     return true;
 }
@@ -3212,6 +3247,8 @@ void Channel::resetPath() {
     m_bBeta = 0.0;
     m_cBlk = 0;
     m_cOpen = 0;
+    m_sfOpen = 0;
+    m_bOwn = 0.0;
     zero(m_nY);
     zero(m_nD);
     zero(m_nR);
@@ -3291,6 +3328,7 @@ void Channel::resetPath() {
 
 void Channel::resetCarpet() {
     m_c = Carpet();
+    m_sf = Surface();       // `have` is 0, so the ring's old frames are out
 }
 
 void Channel::resetFloorHistory() {
@@ -3914,20 +3952,7 @@ void Channel::shapeBuild() {
         nn = (nn > 0.0) ? 1.0 / sqrt(nn) : 0.0;
         for (int i = 0; i < L; ++i) Q[a][i] *= nn;
     }
-    // RBJ sections, Q of a fourth-order Butterworth: b0 b1 b2 a1 a2 each.
-    const double qs[2] = {0.5411961001461970, 1.3065629648763766};
-    for (int sct = 0; sct < 4; ++sct) {
-        const bool high = sct < 2;
-        const double w0 = 2.0 * pi * (high ? 3000.0 : dmin(8000.0, 0.45 * fs)) / fs;
-        const double c = cos(w0), al = sin(w0) / (2.0 * qs[sct & 1]);
-        const double a0 = 1.0 + al;
-        double * B = &m_shB[5 * sct];
-        B[0] = (high ? 0.5 * (1.0 + c) : 0.5 * (1.0 - c)) / a0;
-        B[1] = (high ? -(1.0 + c) : (1.0 - c)) / a0;
-        B[2] = B[0];
-        B[3] = -2.0 * c / a0;
-        B[4] = (1.0 - al) / a0;
-    }
+    bandSections(m_shB, 3000.0, dmin(8000.0, 0.45 * fs), fs);
     for (int i = 0; i < 8; ++i) m_shZ[i] = 0.0;
 }
 
@@ -4426,8 +4451,8 @@ void Channel::pushOne(double v) {
     m_cBlk = 0;
     if (m_cfg.shape) shapeBand(m_fill);
     processBlock();
-    // After a warm start, the carpet key stands still over the blocks the
-    // warm pass counted; see beginWarm().
+    // After a warm start, the carpet and surface keys stand still over the
+    // blocks the warm pass counted; see beginWarm().
     const bool fresh = ++m_blocks > m_warmBlocks;
     // A warm pass with the crackle floor stage off needs nothing past the
     // repair: the carpet key is all it keeps.
@@ -4446,7 +4471,13 @@ void Channel::pushOne(double v) {
         if (m_bRateHave < (int)m_bRate.size()) ++m_bRateHave;
         m_bKey[(size_t)m_bKeyPos] = bodyKey();
         if (++m_bKeyPos >= (int)m_bKey.size()) m_bKeyPos = 0;
-        m_bBeta = bodyBeta();
+        m_bOwn = m_bBeta = bodyBeta();
+        // And the surface key, as the last block left it.
+        m_bBeta = dmax(m_bBeta, m_sf.key);
+    }
+    if (m_cfg.surfaceHist > 0) {
+        if (fresh) surfaceBlock();
+        if (m_sf.key > 0.0) ++m_sfOpen;
     }
     if (m_cfg.carpet) {
         if (fresh) carpetBlock();
@@ -4746,7 +4777,8 @@ void Channel::popPush(double y, double d) {
 //! pass, the strongest is taken, then the strongest of those more than 20
 //! samples from any taken, and so on. See Config::pop.
 void Channel::popFrame(int64_t j0) {
-    if (m_cfg.popKey && !(dmax(m_bBeta, m_c.key) > 0.0)) return;
+    // Not under the surface key alone.
+    if (m_cfg.popKey && !(dmax(m_sf.key > 0.0 ? m_bOwn : m_bBeta, m_c.key) > 0.0)) return;
     const int P = (int)kPopP, N = (int)kPopN, H = (int)kPopH, Lmax = (int)kPopLmax, P1 = P + 1;
     double * s = &m_pLow[0];
     double xr = 0.0;
@@ -5511,6 +5543,84 @@ double Channel::fanoKey(double K, double F, double wf) const {
     const double pf = (fs > 0.0) ? dmin(dmax((m_cfg.fano0 - F) / fs, 0.0), 1.0)
                                  : (F <= m_cfg.fano1 ? 1.0 : 0.0);
     return pr * pf;
+}
+
+//! This block's newest samples through the band into the frame being taken;
+//! a frame that is full goes into the ring, unless it is digital silence; and
+//! once a second the key is worked out from the ring.
+void Channel::surfaceBlock() {
+    Surface & f = m_sf;
+    const double * x = &m_in[(size_t)(m_fill - (int)kBlock)];
+    // The state in registers, as in shapeBand().
+    const double * B = m_sfB;
+    double z00 = f.z[0], z01 = f.z[1], z10 = f.z[2], z11 = f.z[3];
+    double z20 = f.z[4], z21 = f.z[5], z30 = f.z[6], z31 = f.z[7];
+    double e2 = f.e2, e4 = f.e4;
+    for (int i = 0; i < (int)kBlock; ++i) {
+        double y = x[i], o;
+        o = B[0] * y + z00;  z00 = B[1] * y - B[3] * o + z01;    z01 = B[2] * y - B[4] * o;    y = o;
+        o = B[5] * y + z10;  z10 = B[6] * y - B[8] * o + z11;    z11 = B[7] * y - B[9] * o;    y = o;
+        o = B[10] * y + z20; z20 = B[11] * y - B[13] * o + z21;  z21 = B[12] * y - B[14] * o;  y = o;
+        o = B[15] * y + z30; z30 = B[16] * y - B[18] * o + z31;  z31 = B[17] * y - B[19] * o;  y = o;
+        const double p = y * y;
+        e2 += p;
+        e4 += p * p;
+    }
+    f.z[0] = z00; f.z[1] = z01; f.z[2] = z10; f.z[3] = z11;
+    f.z[4] = z20; f.z[5] = z21; f.z[6] = z30; f.z[7] = z31;
+    f.e2 = e2;
+    f.e4 = e4;
+    if (++f.blk < 4 * m_cfg.fanoBlocks) return;
+    const double n = (double)(f.blk * (int)kBlock);
+    const double P = e2 / n;
+    f.blk = 0;
+    f.e2 = f.e4 = 0.0;
+    const int W = m_cfg.surfaceHist;
+    if (P > 1e-13) {
+        m_sfRing[(size_t)f.pos] = (float)P;
+        m_sfRing[(size_t)(W + f.pos)] = (float)(e4 / n / (P * P));
+        if (++f.pos >= W) f.pos = 0;
+        if (f.have < W) ++f.have;
+    }
+    if ((double)++f.since * n < m_cfg.rate) return;
+    f.since = 0;
+    if ((double)f.have * n < m_cfg.surfaceMin * m_cfg.rate) return;
+    surfaceKeyNow();
+}
+
+void Channel::surfaceKeyNow() {
+    Surface & f = m_sf;
+    const int W = m_cfg.surfaceHist, have = f.have;
+    const float * P = &m_sfRing[0];
+    const float * Ku = &m_sfRing[(size_t)W];
+    float * t = &m_sfRing[(size_t)(2 * W)];
+    double mean = 0.0;
+    for (int i = 0; i < have; ++i) {
+        mean += P[i];
+        t[i] = P[i];
+    }
+    mean /= (double)have;
+    // The quietest q frames: their median power, then their median kurtosis.
+    int q = (int)(m_cfg.surfaceQ * (double)have);
+    if (q < 1) q = 1;
+    if (q > have) q = have;
+    std::nth_element(t, t + (q - 1), t + have);
+    const float top = t[q - 1];
+    std::nth_element(t, t + q / 2, t + q);
+    const double L = 10.0 * log10((double)t[q / 2] / mean);
+    int m = 0;
+    for (int i = 0; i < have; ++i) if (P[i] <= top) t[m++] = Ku[i];
+    std::nth_element(t, t + m / 2, t + m);
+    const double K = (double)t[m / 2];
+
+    const auto ramp = [](double v, double a, double b) {
+        return (b > a) ? dmin(dmax((v - a) / (b - a), 0.0), 1.0) : (v >= b ? 1.0 : 0.0);
+    };
+    const double wf = 1.0 + m_cfg.surfaceWarm * (double)(W - have) / (double)W;
+    const double lv = ramp(L, m_cfg.surfaceL0, m_cfg.surfaceL1);
+    if (K < m_cfg.surfaceOff) f.held = 0.0;
+    else f.held = dmax(f.held, lv * ramp(K / wf, m_cfg.surfaceK0, m_cfg.surfaceK1));
+    f.key = dmin(f.held, lv);
 }
 
 //! The newest frame starts at sample `start` of the stage's input, and the

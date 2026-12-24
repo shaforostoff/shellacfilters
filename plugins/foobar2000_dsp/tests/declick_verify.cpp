@@ -750,6 +750,7 @@ void testRetune() {
 void allStagesOff(Config & c) {
     c.shape = 0; c.body = 0; c.fine = 0; c.micro = 0; c.mid = 0;
     c.flank = 0; c.crackleFloor = 0; c.carpet = 0; c.carpetFano = 0; c.pop = 0;
+    c.surface = 0;
 }
 
 void testDecrackleOff() {
@@ -1099,6 +1100,82 @@ void testFineMask() {
     if (!(qOn > 0.9 * qOff && qOn < 1.1 * qOff)) { printf("  FAIL  the back-off changes the quiet passages\n"); ++g_failures; }
 }
 
+//! The surface key: notes over a floor of small random clicks, over plain
+//! noise of the same level, and over the clicks 15 dB down. It opens on the
+//! first alone, from surfaceMin on, and where it is shut the output is the
+//! output without it to the bit. The other keys are held shut throughout.
+void testSurfaceKey() {
+    printf("the surface key\n");
+    const double sr = 44100.0;
+    const size_t N = (size_t)(12.0 * sr);
+    std::vector<double> notes(N), clicks(N, 0.0), noise(N);
+    Rng rng(1933u);
+    double ec = 0.0, en = 0.0;
+    for (size_t i = 0; i < N; ++i) {
+        const double t = (double)i / sr, u = fmod(t, 0.5);      // a note each half second
+        notes[i] = 0.2 * exp(-9.0 * u) * fmin(u / 0.004, 1.0)
+                 * (sin(6.283185307 * 440.0 * t) + 0.5 * sin(6.283185307 * 2200.0 * t));
+        double g = 0.0;
+        for (int k = 0; k < 6; ++k) g += rng.centred();
+        noise[i] = g;
+        if (rng.uniform() < 500.0 / sr) {
+            const double a = rng.centred();
+            clicks[i] = a * a * a;
+        }
+        ec += clicks[i] * clicks[i];
+        en += noise[i] * noise[i];
+    }
+    const double level = 0.012;
+    const double gc = level / sqrt(ec / (double)N), gn = level / sqrt(en / (double)N);
+    const auto held = [](Config & c) {
+        c.bodyRate0 = 1e9; c.bodyRate1 = 2e9;
+        c.carpetRate0 = 1e9; c.carpetRate1 = 2e9;
+        c.fanoRate0 = 1e9; c.fanoRate1 = 2e9;
+    };
+    const auto heldAndOff = [](Config & c) {
+        c.bodyRate0 = 1e9; c.bodyRate1 = 2e9;
+        c.carpetRate0 = 1e9; c.carpetRate1 = 2e9;
+        c.fanoRate0 = 1e9; c.fanoRate1 = 2e9;
+        c.surface = 0;
+    };
+    static const char * const kWhat[3] = { "clicks", "noise", "clicks, 15 dB down" };
+    for (int w = 0; w < 3; ++w) {
+        std::vector<double> x(N);
+        for (size_t i = 0; i < N; ++i)
+            x[i] = notes[i] + (w == 1 ? gn * noise[i] : gc * (w == 2 ? 0.178 : 1.0) * clicks[i]);
+        Params p = Params::defaults();
+        Config cfg;
+        held(cfg);
+        cfg.compute(p, sr);
+        Channel ch;
+        ch.configure(cfg);
+        ch.push(&x[0], N, 1);
+        const double key = ch.surfaceKey();
+        const std::vector<double> on = runChannel(x, p, sr, held);
+        const std::vector<double> off = runChannel(x, p, sr, heldAndOff);
+        size_t first = N;
+        double left = 0.0, leftOff = 0.0;       // of the floor, from 6 s
+        for (size_t i = 0; i < N; ++i) {
+            if (on[i] != off[i] && first == N) first = i;
+            if (i > (size_t)(6.0 * sr)) {
+                left += (on[i] - notes[i]) * (on[i] - notes[i]);
+                leftOff += (off[i] - notes[i]) * (off[i] - notes[i]);
+            }
+        }
+        printf("  notes over %-19s key %.2f, first change %.2f s, floor left %.2f dB re without\n",
+               kWhat[w], key, (double)first / sr, 10.0 * log10(left / leftOff));
+        if (w == 0) {
+            if (!(key > 0.99)) { printf("  FAIL  the key stays shut on a spiky floor\n"); ++g_failures; }
+            if (!(first > (size_t)(4.5 * sr) && first < (size_t)(6.0 * sr))) {
+                printf("  FAIL  it did not open at surfaceMin\n"); ++g_failures;
+            }
+            if (!(left < 0.8 * leftOff)) { printf("  FAIL  the stages under it leave the floor as it was\n"); ++g_failures; }
+        } else if (key != 0.0 || first != N) {
+            printf("  FAIL  the key opened, or changed the output while shut\n"); ++g_failures;
+        }
+    }
+}
+
 } // anonymous namespace
 
 int main() {
@@ -1116,6 +1193,7 @@ int main() {
     testPopBusy();
     testFloorCap();
     testFineMask();
+    testSurfaceKey();
 
     if (g_failures == 0) { printf("\nOK\n"); return 0; }
     printf("\n%d failure(s)\n", g_failures);

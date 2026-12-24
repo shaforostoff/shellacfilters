@@ -509,6 +509,27 @@ int main() {
         ch.configure(cfg);
     }
 
+    // The surface key, worked out once a second over its ring; its thresholds
+    // down so that it opens on this signal, the other keys held shut.
+    {
+        Config cc = cfg;
+        cc.bodyRate0 = cc.carpetRate0 = cc.fanoRate0 = 1e9;
+        cc.bodyRate1 = cc.carpetRate1 = cc.fanoRate1 = 2e9;
+        cc.surfaceK0 = cc.surfaceK1 = cc.surfaceOff = 0.0;
+        cc.surfaceL0 = cc.surfaceL1 = -300.0;
+        cc.surfaceMin = 1.0;
+        ch.configure(cc);
+        ch.prime();
+        arm();
+        perSample(ch, sig, 0, 6 * R);
+        requireQuiet("the surface key, the other keys held shut");
+        const bool ran = ch.surfaceOpenBlocks() > 0;
+        printf("  %-50s %-4s open %llu blocks, key %.2f\n", "... and it opened",
+               ran ? "ok" : "FAIL", (unsigned long long)ch.surfaceOpenBlocks(), ch.surfaceKey());
+        if (!ran) ++g_failures;
+        ch.configure(cfg);
+    }
+
     // The crackle floor stage, on by default (so in every case above), runs on
     // the output under the key the fine stage follows, which the clicks above
     // hold open. It holds its buffers only while it is on, so turning it on or

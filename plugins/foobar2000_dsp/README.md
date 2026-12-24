@@ -2379,6 +2379,57 @@ twenty numbers a second. On the Zen 4, best of 15 interleaved runs:
   * *El rodeo*: 135× → 104×, about *El abrojito*'s 94×;
   * *El abrojito*, already open: 94× → 92×.
 
+### Crackle that is the noise floor: the surface key
+
+**What was left.** On Canaro's *Milonga sentimental* ("hissy" `.mp3`, 1933)
+Declick changed every band by under 1 dB, though its floor stands about 10 dB
+over that of three other transfers of the recording. Every key was shut: it
+has 30–55 runs a second at 4σ, where the carpet and Poisson keys want 80–110.
+The crackle is so fine and dense that it is the noise floor.
+
+* **What gives it away is the quiet between the notes.** At 1.5–4.5 kHz the
+  kurtosis of the quietest fifth of the 46 ms frames is 3 for hiss and about
+  5 here. The three cleaner transfers read 3.1–3.5.
+* **The key** (`Config::surface*`, `--surface`): that median kurtosis over the
+  last 60 s, 4.6 to 5.0, and the level of those frames, −16 to −15 dB re the
+  mean, both at once. It holds until the kurtosis falls below 3.5. It may open
+  from 5 s, inside the 7 s a warm start reads ahead.
+* **The level matters.** Dense crackle further under the music (*Margarita
+  Gauthier*, *Que te importa*, −18 to −20 dB) keeps the key shut or nearly so:
+  there the body stage took music at 1–2 kHz.
+* **It opens** the body, fine, micro, mid and crackle floor stages and the
+  flank repair. Not the low pop stage, which took music there (β 0.37 at
+  100–500 Hz).
+
+**Against the cleaner `.flac`, lined up to the sample** (what the key adds;
+β 1 = noise, 0 = music, as in the stage study):
+
+| | 1–1.5 | 1.5–2 | 2–3 | 3–4.5 kHz |
+|---|---|---|---|---|
+| β | 0.79 | 1.04 | 1.14 | 2.01 |
+| what the `.flac` does not have, falls by | 1.1 dB | 1.6 | 1.4 | 0.7 |
+| the music's own level falls by | 0.6 dB | 0.8 | 0.6 | 0.2 |
+
+In the quiet frames the output is 5–6 dB under the input at 1–3 kHz, where it
+was 0.5. The music's loss is real, and is larger in quiet passages (about
+2 dB). It is nearly all the body stage's; its depth does not change the trade.
+
+**Records it must not touch:** nine of the ten `declick_regress.py` songs are
+bit-identical (*Malvón*, *Olga*, *El Marne*, both Troilo pairs among them).
+*Hotel Victoria* (hissy) changes, −35.3 → −28.3 dB.
+Over 349 files the key stays shut on all 93 reference copies and on 79 of 80
+records of 1950–79. It opens for over a quarter of the song on 18 of the
+library's 85 "hissy" files. The one late record is *Homero* (1950 `.flac`),
+open 87 %; no other transfer of that recording was found, so whether what it
+takes there is noise is not known.
+
+On *Que te importa* the key forced fully open took music at 1–2 kHz (β
+0.25–0.29, about 0 on the attacks) and mostly noise above. As built it changes
+that band by −49 dB or less.
+
+**Cost** (Zen 4, best of nine interleaved): *Pa que bailen*, key shut, 152× →
+149×; *Milonga sentimental*, open, 156× → 139×.
+
 ### The floor under dense crackle: the crackle floor stage (on)
 
 **What was heard.** After the key above, *El rodeo* and *El abrojito* still
