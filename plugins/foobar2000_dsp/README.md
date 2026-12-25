@@ -2398,8 +2398,7 @@ The crackle is so fine and dense that it is the noise floor.
   Gauthier*, *Que te importa*, −18 to −20 dB) keeps the key shut or nearly so:
   there the body stage took music at 1–2 kHz.
 * **It opens** the body, fine, micro, mid and crackle floor stages and the
-  flank repair. Not the low pop stage, which took music there (β 0.37 at
-  100–500 Hz).
+  flank repair. The low pop stage only for loud pops (below).
 
 **Against the cleaner `.flac`, lined up to the sample** (what the key adds;
 β 1 = noise, 0 = music, as in the stage study):
@@ -2750,6 +2749,34 @@ record starts cold and is swapped onto a pair the worker has caught up with
 it, a second or so in (two to three on the Air). See the VirtualDJ README's
 [warm start section](../vdjplugin/README.md#warm-start-declick). The VST and
 AU cannot read ahead and stay as they are.
+
+### Loud pops on such a record: the loud pop rule
+
+*Milonga sentimental (hissy)* had two low pops left, at 2:51.16 and 2:51.93, one
+turn of a 78 apart: pulses of 5–8 ms, 0.6–0.9 at the peak, below ~1 kHz. The low
+pop stage was shut, as only the surface key is open there. Opening it would not
+have been enough. One pop has Q 2.16 against a limit of 2, the other 4 stray
+samples in its frame against 3: the notes around them.
+
+So under the surface key, and only there, a pulse is taken if it is of 15 sigma,
+1.5 times the RMS of its frame, and Q ≤ 2.5, however busy the frame
+(`Config::popLoud*`, `--pop-loud-t`, 0: off). Judged against other transfers
+on 130 pairs, 47 such pulses are clearly noise and none clearly music. The same
+rule without the key takes music on records with dense crackle. *Milonga
+sentimental* loses six pulses, *Milonga del 900 (hissy)* nine. Where the
+surface key is shut the output is the same to the bit.
+
+**The front is not the pop.** Heard: what the stage took sounded like a mid tone,
+not a thump. The interpolation finds only the sharp front, 2–5 ms at 200–900 Hz.
+The pickup's slow swing after it, 10–40 ms at a tenth to a third of the height,
+stayed in. It is now estimated as a smooth curve against the frame's own model
+of the music (`Config::popTail`, `--pop-tail`). Below 250 Hz, what the clean
+transfer does not have falls by 8–14 dB at ten of twelve pops, from 1–6 dB with
+the front alone. Over 49 confirmed loud pops the energy left after the front falls by 60 % at
+the median, and at none of them does it rise.
+
+The note keep also gave a trace of the pop back, as a faint tone at the pitch of
+the held note, 45 ms either side. What is taken as a loud pop is now kept from it.
 
 ### Notes the stages thin out: the note keep
 

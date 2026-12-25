@@ -1232,6 +1232,99 @@ void testSurfaceKey() {
     }
 }
 
+//! The loud pop: a spiky floor with only the surface key open, notes, and 3 ms
+//! pulses at twice the music's level and at a third of it. The loud ones go,
+//! the others stay, and without the rule the loud ones stay too.
+void testPopLoud() {
+    printf("low pop stage, loud pops under the surface key\n");
+    const double sr = 44100.0;
+    const size_t N = (size_t)(14.0 * sr);
+    std::vector<double> music(N), pulse(N, 0.0);
+    Rng rng(1951u);
+    for (size_t i = 0; i < N; ++i) {
+        const double t = (double)i / sr, u = fmod(t, 0.5);
+        music[i] = 0.2 * exp(-9.0 * u) * fmin(u / 0.004, 1.0)
+                 * (sin(6.283185307 * 440.0 * t) + 0.5 * sin(6.283185307 * 2200.0 * t));
+        if (rng.uniform() < 500.0 / sr) { const double a = rng.centred(); music[i] += 0.6 * a * a * a; }
+    }
+    const int len = (int)(0.003 * sr);
+    for (size_t p = (size_t)(8.12 * sr); p + (size_t)len < N - (size_t)(0.5 * sr); p += (size_t)(0.5 * sr))
+        for (int j = 0; j < len; ++j)
+            pulse[p + (size_t)j] = 0.5 * (1.0 - cos(6.283185307 * ((double)j + 0.5) / (double)len));
+    static double loudT;                        // for a lambda that captures nothing
+    static bool shut;
+    static double tail;
+    const double byDefault = Config().popLoudT;
+    tail = Config().popTail;
+    const auto share = [&](double a, bool rule) {
+        std::vector<double> x(N);
+        for (size_t i = 0; i < N; ++i) x[i] = music[i] + a * pulse[i];
+        const auto run = [&](int pop) {
+            shut = !pop;
+            loudT = shut ? 1e12 : rule ? byDefault : 0.0;
+            return runChannel(x, Params::defaults(), sr, [](Config & c) {
+                c.bodyRate0 = 1e9; c.bodyRate1 = 2e9;
+                c.carpetRate0 = 1e9; c.carpetRate1 = 2e9;
+                c.fanoRate0 = 1e9; c.fanoRate1 = 2e9;
+                if (shut) c.popT = c.popClickT = 1e12;
+                c.popLoudT = loudT;
+                c.popTail = tail;
+            });
+        };
+        // What the stage itself took: with it against with nothing passing.
+        const std::vector<double> y = run(1), z = run(0);
+        double num = 0.0, den = 0.0;
+        for (size_t i = 0; i < N; ++i) { num += (z[i] - y[i]) * a * pulse[i]; den += a * a * pulse[i] * pulse[i]; }
+        return num / den;
+    };
+    const double loud = share(0.35, true), soft = share(0.03, true), off = share(0.35, false);
+    printf("  share of the pulses taken: loud %.2f (%.2f without the rule), soft %.2f\n", loud, off, soft);
+    if (!(loud > 0.7)) { printf("  FAIL  loud pops are left\n"); ++g_failures; }
+    if (off != 0.0 || soft != 0.0) { printf("  FAIL  it takes pulses it should not\n"); ++g_failures; }
+
+    // The slow swing after the pulse, a quarter of its height and 15 ms long.
+    // Taken with it; and none of the pop comes back as a note.
+    std::vector<double> x(N), swing(N, 0.0);
+    for (size_t p = (size_t)(8.12 * sr); p + (size_t)len < N - (size_t)(0.5 * sr); p += (size_t)(0.5 * sr))
+        for (int j = 0; j < (int)(0.040 * sr); ++j) {
+            const double ms = 1000.0 * (double)j / sr;
+            swing[p + (size_t)len + (size_t)j] = -0.35 * 0.25 * (ms / 5.0) * exp(1.0 - ms / 5.0);
+        }
+    double r1 = 0.0, r2 = 0.0;                  // rumble: noise below ~300 Hz, as records have
+    for (size_t i = 0; i < N; ++i) {
+        r1 += 0.042 * (rng.centred() - r1);
+        r2 += 0.042 * (r1 - r2);
+        x[i] = music[i] + 0.35 * pulse[i] + swing[i] + 0.15 * r2;
+    }
+    const auto run = [&](double pops, double tails) {
+        shut = pops > 1e11;
+        loudT = pops;
+        tail = tails;
+        return runChannel(x, Params::defaults(), sr, [](Config & c) {
+            c.bodyRate0 = 1e9; c.bodyRate1 = 2e9;
+            c.carpetRate0 = 1e9; c.carpetRate1 = 2e9;
+            c.fanoRate0 = 1e9; c.fanoRate1 = 2e9;
+            if (shut) c.popT = c.popClickT = 1e12;
+            c.popLoudT = loudT;
+            c.popTail = tail;
+        });
+    };
+    const std::vector<double> none = run(1e12, 0.0), front = run(byDefault, 0.0), all = run(byDefault, Config().popTail);
+    double eF = 0.0, eA = 0.0, early = 0.0;
+    for (size_t i = 0; i < N; ++i) {
+        const double pop = 0.35 * pulse[i] + swing[i];
+        eF += (none[i] - front[i] - pop) * (none[i] - front[i] - pop);
+        eA += (none[i] - all[i] - pop) * (none[i] - all[i] - pop);
+        // From 60 to 6 ms before a pulse nothing may change.
+        const double at = fmod((double)i / sr - 0.12 + 0.5, 0.5);
+        if (at > 0.440 && at < 0.494) early = fmax(early, fabs(none[i] - all[i]));
+    }
+    printf("  what is left of a pop with a slow swing: %.1f dB re the front alone; ahead of it %.1e\n",
+           10.0 * log10(eA / eF), early);
+    if (!(eA < 0.4 * eF)) { printf("  FAIL  the swing is left\n"); ++g_failures; }
+    if (!(early < 1e-3)) { printf("  FAIL  the pop comes back as a note\n"); ++g_failures; }
+}
+
 } // anonymous namespace
 
 int main() {
@@ -1251,6 +1344,7 @@ int main() {
     testFloorCap();
     testFineMask();
     testSurfaceKey();
+    testPopLoud();
 
     if (g_failures == 0) { printf("\nOK\n"); return 0; }
     printf("\n%d failure(s)\n", g_failures);

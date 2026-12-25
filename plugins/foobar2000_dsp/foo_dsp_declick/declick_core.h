@@ -46,7 +46,9 @@ enum {
     kShapeMax = 128,     //!< the shape fit's longest half length; see Config::shape
     //! The low pop stage, in low-rate samples: model order, frame, hop, the
     //! longest gap, and candidates kept per frame. See Config::pop.
-    kPopP = 64, kPopN = 512, kPopH = 128, kPopLmax = 24, kPopCand = 128
+    kPopP = 64, kPopN = 512, kPopH = 128, kPopLmax = 24, kPopCand = 128,
+    //! ... a loud pop's tail and the bumps it is made of. See Config::popTail.
+    kPopTail = 112, kPopTailK = 14
 };
 
 //! User-facing controls, all normalised 0..1 except where noted.
@@ -700,6 +702,28 @@ struct Config {
     //! what the stage takes anyway; from 7 down it takes music.
     double popClickT    = 8.0;
     double popClickK    = 1.0;
+    //! The loud pop. Under the surface key alone (Config::surface) the stage was
+    //! shut, and a record like that has its pops too. There, and only there, a
+    //! pulse is also taken if it is of popLoudT sigma, its RMS popLoudAmp x the
+    //! frame's and Q <= popLoudQ, however busy the frame: a pop well over the
+    //! music lands on its attacks as often as not. Against other transfers of
+    //! the recordings (130 pairs) every such pulse that could be told was
+    //! absent from the other transfer; at popLoudAmp 1.3 one in fifteen was
+    //! music, and without the key the busy frames let music through. popLoudT
+    //! 0: off.
+    double popLoudT     = 15.0;
+    double popLoudAmp   = 1.5;
+    double popLoudQ     = 2.5;
+    //! What a loud pop leaves. Its front is a few ms; after it the pickup
+    //! swings back for 10-40 ms, at a tenth to a third of the height and
+    //! below ~150 Hz, which is the thump one hears. No interpolation finds it:
+    //! it is estimated as a smooth curve from the middle of the pulse on, of
+    //! kPopTailK bumps evenly spaced in log time, against the frame's own
+    //! model of the music. Their prior: popTail x the pulse's peak, falling
+    //! with a time constant of 30 ms. Over the 49 loud pops the other
+    //! transfers confirm, it takes 60% of the energy the front leaves at the
+    //! median and makes none worse than it was. 0: off.
+    double popTail      = 0.6;
     int    popD         = 16;        //!< from the sample rate alone
     int    popLatency   = 0;         //!< whole blocks, if on
 
@@ -1251,12 +1275,16 @@ private:
     void popPush(double y, double d);
     //! A sample past the low pop stage: into the note keep if it is on, else
     //! out. Out noteKeepLatency samples later. See Config::noteKeep.
-    void notePush(double y, double d);
+    //! `pop`: how much of what was taken is a loud pop, which never goes back.
+    void notePush(double y, double d, double pop);
     //! The note keep's frame starting at its sample `start` is complete.
     void noteHop(uint64_t start);
     //! The low pop stage's frame is complete; its first sample is low-rate
     //! sample j0 of the stream (negative while the lead-in zeros last).
     void popFrame(int64_t j0);
+    //! The slow swing a loud pop leaves, from the frame with the pulses taken
+    //! out, into z[kPopTail]; pk is the pulse's peak. See Config::popTail.
+    void popTail(int from, double pk, double sig, double * z);
     //! One finished sample and its dry counterpart, into the crackle floor
     //! stage; out crackleFloorLatency samples later. See Config::crackleFloor.
     void crackleFloorPush(double y, double d);
@@ -1646,7 +1674,7 @@ private:
     //! the first m_pFill of them in; m_pJ0: the stream's low-rate index of
     //! m_pLow[0]. The rest is per-frame scratch, sized once. Held only while
     //! the stage is on.
-    struct PopCand { int s, L; double T; double v[kPopLmax]; };
+    struct PopCand { int s, L; bool loud; double T; double v[kPopLmax]; };
     int    m_pD = 0, m_pHalf = 0;
     size_t m_pMask = 0;
     uint64_t m_pT = 0;
@@ -1655,6 +1683,8 @@ private:
     int64_t m_pJ0 = 0;
     uint64_t m_pFires = 0;
     std::vector<double> m_pY, m_pDry, m_pR, m_pFir, m_pLow;
+    std::vector<float> m_pX;      //!< beside m_pR: its loud pops alone
+    std::vector<double> m_pTail;  //!< the tail's bumps, kPopTailK rows of kPopTail
     std::vector<float> m_pClk;    //!< beside m_pLow: the largest earlier removal per low-rate sample
     std::vector<double> m_pF, m_pA, m_pB, m_pC, m_pE, m_pEb, m_pW, m_pRc, m_pG, m_pCh, m_pTmp;
     std::vector<uint8_t> m_pBad;
@@ -1671,6 +1701,7 @@ private:
     uint64_t m_vT = 0, m_vNextHop = 0;
     double m_vNorm = 1.0;
     Fft    m_vFft, m_vInv;         //!< N points, two real signals at once; N / 2, one
+    std::vector<float> m_vX;      //!< beside m_vD: what of it is a loud pop
     std::vector<double> m_vY, m_vD, m_vR, m_vWin, m_vP, m_vL;
 
     std::vector<double> m_madRing; //!< |forward residual| history

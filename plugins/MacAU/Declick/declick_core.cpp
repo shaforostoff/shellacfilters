@@ -3045,6 +3045,7 @@ void Channel::configure(const Config & cfg) {
         m_pY.assign(ring, 0.0);
         m_pDry.assign(ring, 0.0);
         m_pR.assign(ring, 0.0);
+        m_pX.assign(ring, 0.0f);
         m_pFir.assign((size_t)taps, 0.0);
         {   // Kaiser-windowed sinc, beta 8, cut at 0.45 of the low rate
             const double fc = 0.45 / (double)D, beta = 8.0, pi = 3.14159265358979323846;
@@ -3079,10 +3080,21 @@ void Channel::configure(const Config & cfg) {
         m_pBad.assign(N, 0);
         m_pCand.assign((size_t)kPopCand, PopCand());
         m_pOrd.assign((size_t)kPopCand, 0);
+        m_pTail.assign((size_t)kPopTailK * (size_t)kPopTail, 0.0);
+        const double u0 = log(1.5), du = (log(42.0) - u0) / (double)(kPopTailK - 1);
+        const double wide = 0.35 / sqrt(2.0), unit = sqrt(du / (wide * sqrt(3.14159265358979323846)));
+        for (int k = 0; k < (int)kPopTailK; ++k) {
+            for (int i = 0; i < (int)kPopTail; ++i) {
+                const double ms = 1000.0 * (double)(i * D) / cfg.rate;
+                const double x = (log(ms + 1.5) - u0 - (double)k * du) / wide;
+                m_pTail[(size_t)(k * (int)kPopTail + i)]
+                    = unit * exp(-0.5 * x * x - ms / 30.0) * dmin(1.0, (ms + 0.4) / 0.8);
+            }
+        }
     } else {
         m_pD = 0;
         m_pHalf = 0;
-        m_pY.clear(); m_pDry.clear(); m_pR.clear(); m_pFir.clear(); m_pLow.clear(); m_pClk.clear();
+        m_pY.clear(); m_pDry.clear(); m_pR.clear(); m_pX.clear(); m_pTail.clear(); m_pFir.clear(); m_pLow.clear(); m_pClk.clear();
         m_pF.clear(); m_pA.clear(); m_pB.clear(); m_pC.clear(); m_pE.clear(); m_pEb.clear();
         m_pW.clear(); m_pRc.clear(); m_pG.clear(); m_pCh.clear(); m_pTmp.clear();
         m_pBad.clear(); m_pCand.clear(); m_pOrd.clear();
@@ -3101,6 +3113,7 @@ void Channel::configure(const Config & cfg) {
         m_vY.assign(ring, 0.0);
         m_vD.assign(ring, 0.0);
         m_vR.assign(ring, 0.0);
+        m_vX.assign(ring, 0.0f);
         m_vWin.assign((size_t)N, 0.0);
         m_vNorm = hannTable(N, true, N / 2, &m_vWin[0]);
         m_vP.assign((size_t)kNoteFrames * (size_t)m_vNb, 0.0);
@@ -3110,7 +3123,7 @@ void Channel::configure(const Config & cfg) {
     } else {
         m_vMask = 0;
         m_vK0 = m_vNb = 0;
-        m_vY.clear(); m_vD.clear(); m_vR.clear(); m_vWin.clear(); m_vP.clear(); m_vL.clear();
+        m_vY.clear(); m_vD.clear(); m_vR.clear(); m_vX.clear(); m_vWin.clear(); m_vP.clear(); m_vL.clear();
         m_vFft.clear();
         m_vInv.clear();
     }
@@ -3160,7 +3173,7 @@ size_t Channel::heapBytes() const {
             + m_nG.capacity() + m_nWf.capacity() + m_nIn.capacity() + m_nOut.capacity()
             + m_kY.capacity() + m_kD.capacity() + m_kRm.capacity() + m_kAcc.capacity()
             + m_kFir.capacity() + m_kHpP.capacity() + m_kHpN.capacity() + m_kV.capacity()
-            + m_pY.capacity() + m_pDry.capacity() + m_pR.capacity() + m_pFir.capacity()
+            + m_pY.capacity() + m_pDry.capacity() + m_pR.capacity() + m_pFir.capacity() + m_pTail.capacity()
             + m_pLow.capacity() + m_pF.capacity() + m_pA.capacity() + m_pB.capacity()
             + m_pC.capacity() + m_pE.capacity() + m_pEb.capacity() + m_pW.capacity()
             + m_pRc.capacity() + m_pG.capacity() + m_pCh.capacity() + m_pTmp.capacity()
@@ -3168,6 +3181,7 @@ size_t Channel::heapBytes() const {
             + m_vP.capacity() + m_vL.capacity())
              * sizeof(double)
            + m_kS.capacity() + m_kPend.capacity() * sizeof(KeepRun)
+           + (m_pX.capacity() + m_vX.capacity()) * sizeof(float)
            + m_pBad.capacity() + m_pCand.capacity() * sizeof(PopCand)
            + m_pOrd.capacity() * sizeof(int)
            + m_flag.capacity() + m_strong.capacity() + m_stS.capacity() + m_dRun.capacity()
@@ -3325,6 +3339,7 @@ void Channel::resetPath() {
     zero(m_pY);
     zero(m_pDry);
     zero(m_pR);
+    zero(m_pX);
     zero(m_pLow);
     zero(m_pClk);
     m_pT = 0;
@@ -3337,6 +3352,7 @@ void Channel::resetPath() {
     zero(m_vY);
     zero(m_vD);
     zero(m_vR);
+    zero(m_vX);
     zero(m_vP);
     m_vSlot = 0;
     m_vT = 0;
@@ -4776,7 +4792,7 @@ void Channel::crackleFloorPush(double y, double d) {
 //! one does. See Config::pop.
 void Channel::popPush(double y, double d) {
     if (!m_cfg.pop) {
-        notePush(y, d);
+        notePush(y, d, 0.0);
         return;
     }
     const uint64_t t = m_pT++;
@@ -4785,6 +4801,7 @@ void Channel::popPush(double y, double d) {
     m_pY[i] = y;
     m_pDry[i] = d;
     m_pR[i] = 0.0;
+    m_pX[i] = 0.0f;
     const uint64_t half = (uint64_t)m_pHalf;
     if (t == m_pNext) {         // t >= half and t - half a multiple of popD
         m_pNext += (uint64_t)m_pD;
@@ -4821,12 +4838,12 @@ void Channel::popPush(double y, double d) {
     const uint64_t D = (uint64_t)m_cfg.popLatency;
     if (t >= D) {
         const size_t u = (size_t)(t - D) & mask;
-        notePush(m_pY[u] - m_pR[u], m_pDry[u]);
+        notePush(m_pY[u] - m_pR[u], m_pDry[u], (double)m_pX[u]);
     }
 }
 
 //! Every sample comes out Config::noteKeepLatency samples after it went in.
-void Channel::notePush(double y, double d) {
+void Channel::notePush(double y, double d, double pop) {
     if (!m_cfg.noteKeep) {
         emitMixed(y, d);
         return;
@@ -4838,6 +4855,7 @@ void Channel::notePush(double y, double d) {
     const double wasY = m_vY[i] + m_vR[i], wasD = m_vD[i];
     m_vY[i] = y;
     m_vD[i] = d;
+    m_vX[i] = (float)pop;
     m_vR[i] = 0.0;              // no frame has reached it yet
     if (t >= (uint64_t)m_cfg.noteKeepLatency) emitMixed(wasY, wasD);
     if (t + 1 == m_vNextHop) {
@@ -4858,7 +4876,7 @@ void Channel::noteHop(uint64_t start) {
     int took = 0;                       // whether anything was, from this frame
     for (int i = 0; i < N; ++i) {
         const size_t at = (size_t)(start + (uint64_t)i) & mask;
-        const double y = m_vY[at], q = m_vD[at] - y;
+        const double y = m_vY[at], q = m_vD[at] - y - (double)m_vX[at];
         re[rev[i]] = y * win[i];
         im[rev[i]] = q * win[i];
         took |= (int)(q != 0.0);
@@ -4922,6 +4940,51 @@ void Channel::noteHop(uint64_t start) {
     add(r, n1, N - n1);
 }
 
+void Channel::popTail(int from, double pk, double sig, double * z) {
+    const int P = (int)kPopP, K = (int)kPopTailK, T = (int)kPopTail;
+    const int n = ((int)kPopN - from < T) ? (int)kPopN - from : T;          // of the curve
+    const int rows = ((int)kPopN - from < T + P) ? (int)kPopN - from : T + P;
+    const double * c = &m_pC[0];                    // the model, c[0] = 1
+    const double * s = &m_pLow[0];
+    const double unit = m_cfg.popTail * pk / sig;
+    double X[kPopTailK][kPopTail + kPopP], e[kPopTail + kPopP];
+    for (int m = 0; m < rows; ++m) {
+        double a = 0.0;
+        for (int j = 0; j <= P; ++j) a += c[j] * s[from + m - j];
+        a /= sig;
+        // Past the front, what stands out is another click and not the swing.
+        e[m] = (m > 12) ? dmin(dmax(a, -4.0), 4.0) : a;
+    }
+    for (int k = 0; k < K; ++k) {
+        const double * b = &m_pTail[(size_t)(k * T)];
+        for (int m = 0; m < rows; ++m) {
+            const int j0 = (m >= n) ? m - n + 1 : 0, j1 = (m < P) ? m : P;
+            double a = 0.0;
+            for (int j = j0; j <= j1; ++j) a += c[j] * b[m - j];
+            X[k][m] = a * unit;
+        }
+    }
+    // (X X' + 1) g = X e, by Cholesky: the 1 is the prior, so it is well posed.
+    double A[kPopTailK][kPopTailK], g[kPopTailK];
+    for (int i = 0; i < K; ++i) {
+        for (int j = 0; j <= i; ++j) {
+            double a = dot(X[i], X[j], rows) + (i == j ? 1.0 : 0.0);
+            for (int k = 0; k < j; ++k) a -= A[i][k] * A[j][k];
+            A[i][j] = (i == j) ? sqrt(a) : a / A[j][j];
+        }
+        double a = dot(X[i], e, rows);
+        for (int k = 0; k < i; ++k) a -= A[i][k] * g[k];
+        g[i] = a / A[i][i];
+    }
+    for (int i = K - 1; i >= 0; --i) {
+        for (int k = i + 1; k < K; ++k) g[i] -= A[k][i] * g[k];
+        g[i] /= A[i][i];
+    }
+    for (int i = 0; i < T; ++i) z[i] = 0.0;
+    for (int k = 0; k < K; ++k)
+        for (int i = 0; i < n; ++i) z[i] += g[k] * unit * sig * m_pTail[(size_t)(k * T + i)];
+}
+
 //! One frame of the low pop stage: the model, the residual, and for every gap
 //! starting in the decided part - kPopH samples, ending kPopLmax + kPopP
 //! before the frame's end so that every gap has its kPopP samples after it -
@@ -4929,8 +4992,10 @@ void Channel::noteHop(uint64_t start) {
 //! pass, the strongest is taken, then the strongest of those more than 20
 //! samples from any taken, and so on. See Config::pop.
 void Channel::popFrame(int64_t j0) {
-    // Not under the surface key alone.
-    if (m_cfg.popKey && !(dmax(m_sf.key > 0.0 ? m_bOwn : m_bBeta, m_c.key) > 0.0)) return;
+    // Under the surface key alone only the loud pops. See Config::popLoudT.
+    const bool full = !m_cfg.popKey || dmax(m_sf.key > 0.0 ? m_bOwn : m_bBeta, m_c.key) > 0.0;
+    const bool loudOn = m_cfg.popLoudT > 0.0 && m_sf.key > 0.0;
+    if (!full && !loudOn) return;
     const int P = (int)kPopP, N = (int)kPopN, H = (int)kPopH, Lmax = (int)kPopLmax, P1 = P + 1;
     double * s = &m_pLow[0];
     double xr = 0.0;
@@ -5153,7 +5218,9 @@ void Channel::popFrame(int64_t j0) {
     // then has to have a repaired click on it.
     const double Tfull = m_cfg.popT;
     const bool clickOn = m_cfg.popClickT > 0.0 && m_cfg.popClickT < Tfull;
-    const double Tmin = clickOn ? m_cfg.popClickT : Tfull;
+    const double loudT = m_cfg.popLoudT, loudAmp = m_cfg.popLoudAmp * xr, loudQ = m_cfg.popLoudQ;
+    const double Town = clickOn ? m_cfg.popClickT : Tfull;
+    const double Tmin = !full ? loudT : loudOn ? dmin(Town, loudT) : Town;
     const double clickK = m_cfg.popClickK;
     const float * clk = &m_pClk[0];
     const double Tbig = m_cfg.popBigT, kappa = m_cfg.popKappa;
@@ -5224,8 +5291,13 @@ void Channel::popFrame(int64_t j0) {
             gain *= is2;
             const double T = (gain - (double)L) / rootL;
             if (!(T >= Tmin)) continue;
-            if (!(sqrt(pe / (double)L) >= ampMin * xr)) continue;
-            if (T < Tfull) {
+            const double rms = sqrt(pe / (double)L);
+            const double E0 = (e2[p0 + L + P] - e2[p0]) * is2;
+            const double q1 = (E0 - gain) / (double)P;
+            const bool loud = loudOn && T >= loudT && rms >= loudAmp && q1 <= loudQ;
+            if (!full && !loud) continue;
+            if (!(rms >= ampMin * xr)) continue;
+            if (!loud && T < Tfull) {
                 double pk = 0.0;
                 int at = 0;
                 for (int i = 0; i < L; ++i) if (fabs(v[i]) > pk) { pk = fabs(v[i]); at = i; }
@@ -5235,10 +5307,8 @@ void Channel::popFrame(int64_t j0) {
                 for (int q = a; q <= b2; ++q) if (clk[q] > ck) ck = clk[q];
                 if (!((double)ck >= clickK * pk)) continue;
             }
-            const double E0 = (e2[p0 + L + P] - e2[p0]) * is2;
-            const double q1 = (E0 - gain) / (double)P;
-            if (!(q1 <= Qmax || (T >= Tbig && (q1 - 1.0) * (double)P <= kappa * gain))) continue;
-            if (busyMax >= 0 && T < busyT) {
+            if (!loud && !(q1 <= Qmax || (T >= Tbig && (q1 - 1.0) * (double)P <= kappa * gain))) continue;
+            if (!loud && busyMax >= 0 && T < busyT) {
                 const int a = (p0 - 4 > P) ? p0 - 4 : P;
                 const int b2 = (p0 + L + P + 4 < N) ? p0 + L + P + 4 : N;
                 if (tmp[N] - (tmp[b2] - tmp[a]) > (double)busyMax) continue;
@@ -5270,6 +5340,7 @@ void Channel::popFrame(int64_t j0) {
             cand[at].s = p0;
             cand[at].L = L;
             cand[at].T = T;
+            cand[at].loud = loud;
             memcpy(cand[at].v, v, sizeof(double) * (size_t)L);
         }
     }
@@ -5287,6 +5358,22 @@ void Channel::popFrame(int64_t j0) {
     const double * f = &m_pFir[0];
     const int taps = 2 * m_pHalf + 1;
     const double up = (double)m_pD;
+    // n low-rate samples from `from`, out of the frame and of the audio.
+    // Low-rate sample j is centred on input j popD: they go back up through
+    // the same filter.
+    const auto take = [&](int from, const double * v, int n, bool loud) {
+        for (int k = 0; k < n; ++k) {
+            s[from + k] -= v[k];
+            const int64_t centre = (j0 + (int64_t)(from + k)) * (int64_t)m_pD;
+            const double a = v[k] * up;
+            for (int i = 0; i < taps; ++i) {
+                const int64_t at = centre - (int64_t)m_pHalf + (int64_t)i;
+                if (at < 0) continue;
+                m_pR[(size_t)at & mask] += a * f[i];
+                if (loud) m_pX[(size_t)at & mask] += (float)(a * f[i]);
+            }
+        }
+    };
     int kept = 0;
     for (int q = 0; q < nc; ++q) {
         const PopCand & cd = cand[ord[q]];
@@ -5299,18 +5386,17 @@ void Channel::popFrame(int64_t j0) {
         if (clash) continue;
         ord[kept++] = ord[q];
         ++m_pFires;
-        for (int k = 0; k < cd.L; ++k) {
-            s[cd.s + k] -= cd.v[k];
-            // Low-rate sample j is centred on input j popD: the pulse goes
-            // back up through the same filter.
-            const int64_t centre = (j0 + (int64_t)(cd.s + k)) * (int64_t)m_pD;
-            const double a = cd.v[k] * up;
-            for (int n = 0; n < taps; ++n) {
-                const int64_t at = centre - (int64_t)m_pHalf + (int64_t)n;
-                if (at < 0) continue;
-                m_pR[(size_t)at & mask] += a * f[n];
-            }
-        }
+        take(cd.s, cd.v, cd.L, cd.loud);
+    }
+    // The tails once every pulse is out, so that none takes another for its own.
+    for (int q = 0; q < kept && m_cfg.popTail > 0.0; ++q) {
+        const PopCand & cd = cand[ord[q]];
+        if (!cd.loud) continue;
+        double z[kPopTail], pk = 0.0;
+        for (int i = 0; i < cd.L; ++i) pk = dmax(pk, fabs(cd.v[i]));
+        const int from = cd.s + cd.L / 2;
+        popTail(from, pk, sig, z);
+        take(from, z, (N - from < (int)kPopTail) ? N - from : (int)kPopTail, true);
     }
 }
 
