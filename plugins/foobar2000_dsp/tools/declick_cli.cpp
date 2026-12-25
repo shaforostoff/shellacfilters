@@ -156,6 +156,11 @@ void usage() {
         "  --low-keep-hz <Hz> Below this it goes back (default 1200)\n"
         "  --low-keep-p0 <dB> Runs peaking this far over the music or less: all of it (default 6)\n"
         "  --low-keep-p1 <dB> ... and from this far over it, none (default 12)\n"
+        "  --note-keep <0|1>  The note keep: of what the stages took, the share that\n"
+        "                     follows a held note goes back (default 1)\n"
+        "  --note-keep-p0 <dB> A bin this far over those around it starts to count as\n"
+        "                     part of a note (default 5)\n"
+        "  --note-keep-p1 <dB> ... and from this far over it, wholly (default 11)\n"
         "  --crackle-floor <0|1>\n"
         "                     Lowers the floor dense crackle forms, a spectral denoiser\n"
         "                     on the output under the fine stage's key (default 1)\n"
@@ -286,6 +291,12 @@ const ConfigFlag kConfigFlags[] = {
     DBL("--low-keep-hz",           lowKeepHz),
     DBL("--low-keep-p0",           lowKeepP0),
     DBL("--low-keep-p1",           lowKeepP1),
+    INT("--note-keep",             noteKeep),
+    DBL("--note-keep-lo",          noteKeepLo),
+    DBL("--note-keep-hi",          noteKeepHi),
+    DBL("--note-keep-p0",          noteKeepP0),
+    DBL("--note-keep-p1",          noteKeepP1),
+    DBL("--note-keep-onset",       noteKeepOnset),
     INT("--flank",                 flank),
     DBL("--flank-pad-ms",          flankPadMs),
     DBL("--flank-hz",              flankHz),

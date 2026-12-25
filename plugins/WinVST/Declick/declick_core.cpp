@@ -2145,6 +2145,7 @@ void Config::compute(const Params & pIn, double sampleRate) {
         flank        = 0;
         crackleFloor = 0;
         pop          = 0;
+        noteKeep     = 0;
         carpet       = 0;
         carpetFano   = 0;
         surface      = 0;
@@ -2253,8 +2254,26 @@ void Config::compute(const Params & pIn, double sampleRate) {
         const int b = (int)kBlock;
         lowKeepLatency = lowKeep ? b * ((lowKeepHalf + lowKeepCap + lowKeepWin + b - 1) / b) : 0;
     }
+
+    // The note keep's frames span ~93 ms at any rate: the power of two nearest
+    // 0.0929 * rate. A sample is final once the last frame covering it is in,
+    // N - 1 after it at most; in whole blocks that is N.
+    {
+        const double want = 0.0929 * sampleRate;
+        int n = (int)kBlock;
+        while (n < 65536 && want >= 1.4142135623730951 * (double)n) n *= 2;
+        noteKeepN = n;
+        if (noteKeepBins < 3) noteKeepBins = 3;
+        noteKeepBins |= 1;
+        if (!(noteKeepP1 > noteKeepP0)) noteKeepP1 = noteKeepP0 + 1e-6;
+        const double hz = sampleRate / (double)n, edge = (double)(noteKeepBins / 2 + 2) * hz;
+        if (noteKeepHi > 0.5 * sampleRate - edge) noteKeepHi = 0.5 * sampleRate - edge;
+        if (noteKeepLo < edge) noteKeepLo = edge;
+        if (!(noteKeepHi > noteKeepLo + hz)) noteKeep = 0;
+        noteKeepLatency = noteKeep ? noteKeepN : 0;
+    }
     latency = pad + (int)kBlock + lowKeepLatency + bodyLatency + flankStage
-            + crackleFloorLatency + popLatency;
+            + crackleFloorLatency + popLatency + noteKeepLatency;
 
     // The carpet key's ring is a fixed array of kCarpetMax seconds.
     if (carpetWin < 1) carpetWin = 1;
@@ -3069,6 +3088,33 @@ void Channel::configure(const Config & cfg) {
         m_pBad.clear(); m_pCand.clear(); m_pOrd.clear();
     }
 
+    // The note keep, sized from the sample rate and its band; see
+    // Config::noteKeep. m_vK0 is the first bin whose power is kept: half the
+    // floor's width below the first one that may go back.
+    if (cfg.noteKeep) {
+        const int N = cfg.noteKeepN, h = cfg.noteKeepBins / 2;
+        const double hz = cfg.rate / (double)N;
+        m_vK0 = (int)ceil(cfg.noteKeepLo / hz) - h;
+        m_vNb = (int)floor(cfg.noteKeepHi / hz) + h - m_vK0 + 1;
+        const size_t ring = (size_t)N;       // a power of two
+        m_vMask = ring - 1;
+        m_vY.assign(ring, 0.0);
+        m_vD.assign(ring, 0.0);
+        m_vR.assign(ring, 0.0);
+        m_vWin.assign((size_t)N, 0.0);
+        m_vNorm = hannTable(N, true, N / 2, &m_vWin[0]);
+        m_vP.assign((size_t)kNoteFrames * (size_t)m_vNb, 0.0);
+        m_vL.assign((size_t)m_vNb + 1, 0.0);
+        m_vFft.configure(N, 2 * N, 0);
+        m_vInv.configure(N / 2, N, m_vK0 + m_vNb);
+    } else {
+        m_vMask = 0;
+        m_vK0 = m_vNb = 0;
+        m_vY.clear(); m_vD.clear(); m_vR.clear(); m_vWin.clear(); m_vP.clear(); m_vL.clear();
+        m_vFft.clear();
+        m_vInv.clear();
+    }
+
     // The output ring. Between one pull and the next a caller can push maxBlock
     // samples, which emit at most maxBlock + kBlock, on top of the up to kBlock
     // already waiting.
@@ -3117,7 +3163,9 @@ size_t Channel::heapBytes() const {
             + m_pY.capacity() + m_pDry.capacity() + m_pR.capacity() + m_pFir.capacity()
             + m_pLow.capacity() + m_pF.capacity() + m_pA.capacity() + m_pB.capacity()
             + m_pC.capacity() + m_pE.capacity() + m_pEb.capacity() + m_pW.capacity()
-            + m_pRc.capacity() + m_pG.capacity() + m_pCh.capacity() + m_pTmp.capacity())
+            + m_pRc.capacity() + m_pG.capacity() + m_pCh.capacity() + m_pTmp.capacity()
+            + m_vY.capacity() + m_vD.capacity() + m_vR.capacity() + m_vWin.capacity()
+            + m_vP.capacity() + m_vL.capacity())
              * sizeof(double)
            + m_kS.capacity() + m_kPend.capacity() * sizeof(KeepRun)
            + m_pBad.capacity() + m_pCand.capacity() * sizeof(PopCand)
@@ -3128,7 +3176,7 @@ size_t Channel::heapBytes() const {
               + m_flRun.capacity() + m_flOrder.capacity()) * sizeof(int)
            + m_sfRing.capacity() * sizeof(float)
            + m_wFft.heapBytes() + m_bFft.heapBytes() + m_fFft.heapBytes() + m_mFft.heapBytes()
-           + m_nFft.heapBytes();
+           + m_nFft.heapBytes() + m_vFft.heapBytes() + m_vInv.heapBytes();
 }
 
 bool Channel::retune(const Config & cfg) {
@@ -3286,6 +3334,13 @@ void Channel::resetPath() {
     m_pFill = (int)kPopN - (int)kPopLmax - (int)kPopP - (int)kPopH;
     m_pJ0 = -(int64_t)m_pFill;
     m_pFires = 0;
+    zero(m_vY);
+    zero(m_vD);
+    zero(m_vR);
+    zero(m_vP);
+    m_vSlot = 0;
+    m_vT = 0;
+    m_vNextHop = (uint64_t)m_cfg.noteKeepN;
     zero(m_dRun);
     zero(m_dAmp);
     m_dCuts = 0;
@@ -4721,7 +4776,7 @@ void Channel::crackleFloorPush(double y, double d) {
 //! one does. See Config::pop.
 void Channel::popPush(double y, double d) {
     if (!m_cfg.pop) {
-        emitMixed(y, d);
+        notePush(y, d);
         return;
     }
     const uint64_t t = m_pT++;
@@ -4766,8 +4821,105 @@ void Channel::popPush(double y, double d) {
     const uint64_t D = (uint64_t)m_cfg.popLatency;
     if (t >= D) {
         const size_t u = (size_t)(t - D) & mask;
-        emitMixed(m_pY[u] - m_pR[u], m_pDry[u]);
+        notePush(m_pY[u] - m_pR[u], m_pDry[u]);
     }
+}
+
+//! Every sample comes out Config::noteKeepLatency samples after it went in.
+void Channel::notePush(double y, double d) {
+    if (!m_cfg.noteKeep) {
+        emitMixed(y, d);
+        return;
+    }
+    const uint64_t t = m_vT++;
+    const size_t mask = m_vMask, i = (size_t)t & mask;
+    // The rings hold N, the delay itself: the slot's sample goes out, final
+    // since the last hop, as this one comes in.
+    const double wasY = m_vY[i] + m_vR[i], wasD = m_vD[i];
+    m_vY[i] = y;
+    m_vD[i] = d;
+    m_vR[i] = 0.0;              // no frame has reached it yet
+    if (t >= (uint64_t)m_cfg.noteKeepLatency) emitMixed(wasY, wasD);
+    if (t + 1 == m_vNextHop) {
+        m_vNextHop += (uint64_t)(m_cfg.noteKeepN / 2);
+        if (!m_warming) noteHop(t + 1 - (uint64_t)m_cfg.noteKeepN);
+    }
+}
+
+//! One frame of the note keep; see Config::noteKeep. The output and what was
+//! taken go through one complex transform, as its real and imaginary parts.
+void Channel::noteHop(uint64_t start) {
+    const int N = m_cfg.noteKeepN, nb = m_vNb, K0 = m_vK0, w = m_cfg.noteKeepBins, h = w / 2;
+    const size_t mask = m_vMask;
+    double * re = &m_vFft.re[0];
+    double * im = &m_vFft.im[0];
+    const int * rev = &m_vFft.rev[0];
+    const double * win = &m_vWin[0];
+    int took = 0;                       // whether anything was, from this frame
+    for (int i = 0; i < N; ++i) {
+        const size_t at = (size_t)(start + (uint64_t)i) & mask;
+        const double y = m_vY[at], q = m_vD[at] - y;
+        re[rev[i]] = y * win[i];
+        im[rev[i]] = q * win[i];
+        took |= (int)(q != 0.0);
+    }
+    m_vFft.run(false);
+    double * P = &m_vP[(size_t)m_vSlot * (size_t)nb];
+    const double * before = &m_vP[(size_t)((m_vSlot + (int)kNoteFrames - 1) % (int)kNoteFrames) * (size_t)nb];
+    m_vSlot = (m_vSlot + 1) % (int)kNoteFrames;
+    // Z = Y + iD: Y = (Z[k] + Z*[N-k]) / 2, D = (Z[k] - Z*[N-k]) / 2i.
+    for (int b = 0; b < nb; ++b) {
+        const int k = K0 + b;
+        const double yr = 0.5 * (re[k] + re[N - k]), yi = 0.5 * (im[k] - im[N - k]);
+        P[b] = yr * yr + yi * yi;
+    }
+    if (!took) return;                  // it stays as it is
+    const double * P0 = &m_vP[0], * P1 = P0 + nb, * P2 = P1 + nb;
+    double * L = &m_vL[0];              // running sums, so a floor is one difference
+    L[0] = 0.0;
+    for (int b = 0; b < nb; ++b) L[b + 1] = L[b] + log(P0[b] + P1[b] + P2[b] + 1e-20);
+    const double toLn = 0.23025850929940458, lo = m_cfg.noteKeepP0 * toLn;
+    const double slope = 1.0 / ((m_cfg.noteKeepP1 - m_cfg.noteKeepP0) * toLn);
+    // What goes back, into the half-length transform a real signal needs.
+    const int M = N / 2;
+    double * gr = &m_vInv.re[0];
+    double * gi = &m_vInv.im[0];
+    bool any = false;
+    for (int b = h; b < nb - h; ++b) {
+        const double over = (L[b + 1] - L[b]) - (L[b + h + 1] - L[b - h]) / (double)w;
+        if (!(over > lo)) continue;
+        const int k = K0 + b;
+        const double yr = 0.5 * (re[k] + re[N - k]), yi = 0.5 * (im[k] - im[N - k]);
+        const double dr = 0.5 * (im[k] + im[N - k]), di = 0.5 * (re[N - k] - re[k]);
+        const double share = dmin((dr * yr + di * yi) / (yr * yr + yi * yi + 1e-20), 1.0);
+        if (!(share > 0.0)) continue;
+        const double held = dmin(m_cfg.noteKeepOnset * before[b] / (P[b] + 1e-20), 1.0);
+        const double g = share * held * dmin((over - lo) * slope, 1.0);
+        if (!any) {
+            memset(gr, 0, (size_t)M * sizeof(double));
+            memset(gi, 0, (size_t)M * sizeof(double));
+            any = true;
+        }
+        packBin(gr, gi, &m_vInv.rev[0], M, k, g * yr, g * yi, m_vInv.twRe[(size_t)k], m_vInv.twIm[(size_t)k]);
+    }
+    if (!any) return;
+    m_vInv.run(true);
+    const double g = 1.0 / ((double)N * m_vNorm);
+    double * r = &m_vR[0];
+    // Nothing goes ahead of the first sample that is not silence.
+    for (int i = 0; i < N && m_vY[(size_t)(start + (uint64_t)i) & mask] == 0.0; ++i)
+        ((i & 1) ? gi : gr)[i >> 1] = 0.0;
+    // The ring in its two pieces, each from an even sample: N/2 divides start.
+    const int first = (int)((size_t)start & mask), n1 = N - first;
+    const auto add = [&](double * to, int from, int n) {
+        const double * w2 = win + from, * a = gr + from / 2, * b = gi + from / 2;
+        for (int i = 0; i < n / 2; ++i) {
+            to[2 * i]     += a[i] * w2[2 * i] * g;
+            to[2 * i + 1] += b[i] * w2[2 * i + 1] * g;
+        }
+    };
+    add(r + first, 0, n1);
+    add(r, n1, N - n1);
 }
 
 //! One frame of the low pop stage: the model, the residual, and for every gap

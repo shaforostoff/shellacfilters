@@ -261,7 +261,7 @@ Add *Declick (AR interpolation)* to the chain and press **Configure selected**.
 | --- | --- |
 | **Sensitivity** | The one to reach for. Raise it until the crackle goes, then back off as soon as the music starts to dull. Maps onto the trigger threshold in robust sigmas: 0 → 6.0σ, 1 → 2.5σ. Default **0.9** (2.85σ). Runs that barely cross the trigger are only partly repaired — half of what the model says is wrong at the trigger, rising to all of it 3.5σ above — so the default reaches small clicks without taking much from clean records; on clean records 0.7–0.8 takes less still. See [Dense crackle](#dense-crackle). |
 | **Model order** | **64**, **128** (default) or **256**. Higher orders model the music better, so they change clean records least, and remove isolated clicks better; but they also predict some short clicks well enough to miss them on heavily crackled transfers. 128 is the balance. 64 costs about 0.6× the CPU of 128 and gives up surprisingly little — the one for a slow machine; 256 costs about 2.1×. In the VST2, AU and VirtualDJ ports the slider reads as the old 16–256-in-eights one did, snapped to the nearest of the three (below 96 → 64, below 192 → 128), so positions saved by older builds keep their meaning. See [Choosing settings](#choosing-settings) and [Does more CPU help?](#does-more-cpu-help). |
-| **Decrackle** | On by default. Off, Declick is the AR detect-and-interpolate repair and nothing else: the shape fit, the body, fine, micro and mid stages, the flank repair and the crackle floor are off, and so are the carpet and Poisson keys, which only gate them. Those stages work on the audio around the flagged samples, and on some records some of what they take is music; with Decrackle off, only the flagged samples change, and below 1.2 kHz most of them are given their low band back (the [low keep](#the-low-keep), which is on either way). More crackle stays (the carpet under the clicks, and the bodies and ringing of the clicks that are repaired). Off also cuts the latency from ~257 ms to ~48 ms at 44.1 kHz and the CPU to about 0.4×. A checkbox in foobar2000, a switch in the VST2 (`Decrackl`), AU and VirtualDJ ports. See [Decrackle off](#decrackle-off-the-ar-repair-alone). |
+| **Decrackle** | On by default. Off, Declick is the AR detect-and-interpolate repair and nothing else: the shape fit, the body, fine, micro and mid stages, the flank repair and the crackle floor are off, and so are the carpet and Poisson keys, which only gate them. Those stages work on the audio around the flagged samples, and on some records some of what they take is music; with Decrackle off, only the flagged samples change, and below 1.2 kHz most of them are given their low band back (the [low keep](#the-low-keep), which is on either way). More crackle stays (the carpet under the clicks, and the bodies and ringing of the clicks that are repaired). Off also cuts the latency from ~350 ms to ~48 ms at 44.1 kHz and the CPU to about 0.4×. A checkbox in foobar2000, a switch in the VST2 (`Decrackl`), AU and VirtualDJ ports. See [Decrackle off](#decrackle-off-the-ar-repair-alone). |
 | **Deep top-band cleaning** | Off by default. On, the fine and micro stages clip each bin from 4.5 kHz up to twice its background instead of four times, as Declick did up to 1.1.3: more of the fine crackle goes, and more of the air — cymbals, bright strings, sibilants — with it. It goes in live, and the latency does not change. It does nothing with Decrackle off, where those stages are off; the foobar2000 dialog greys it out then. A checkbox in foobar2000, a switch in the VST2 (`Deep top`), AU and VirtualDJ ports. See [Clip ×4 and Deep top-band cleaning](#clip-4-and-deep-top-band-cleaning). |
 | **Bypass** | Passes the audio through untouched, for comparing against the repair. Ticking it first plays out what is already in the pipeline, processed, so nothing is skipped or repeated; unticking it starts the pipeline afresh (one latency's worth of audio is held back, as after a Model order move, with no warm start). Latency is 0 while it is on. Saved with the preset, last, after the two switches, so older builds still read it and ignore it. foobar2000 only: the other hosts have a bypass of their own. |
 | **Delta** | Delta monitoring, for testing: outputs input minus output, so you hear what the repair takes out. It should be crackle and clicks and nothing else; music heard in it is collateral damage, and the cue to lower Sensitivity. Saved with the preset, so untick it when done. foobar2000 only. |
@@ -2750,6 +2750,49 @@ record starts cold and is swapped onto a pair the worker has caught up with
 it, a second or so in (two to three on the Air). See the VirtualDJ README's
 [warm start section](../vdjplugin/README.md#warm-start-declick). The VST and
 AU cannot read ahead and stay as they are.
+
+### Notes the stages thin out: the note keep
+
+**What was found.** 110 pairs of transfers of one recording, lined up with
+`shellac-vinyl-transfer-aligner`, say what a setting takes: the music's level
+(what both transfers share) and the rest. Easing any stage gives back
+0.3–0.9 dB of music for each dB of the rest, so no setting keeps more music at
+the same noise. A stage that looks at what was taken does.
+
+**The stage** (`Config::noteKeep`, `--note-keep`), last in the chain. A click
+is flat across a 93 ms frame; music that was taken is a share of a held note.
+In such frames, where a bin of the output is part of a note, the share of it
+that was taken (what was taken projected on the output, 0 to 1) is added back.
+The output's own bin goes back in that share, never what was taken itself.
+
+* **Part of a note** is a bin 5 dB (starts) to 11 dB (wholly) over the 41 bins
+  around it, its power averaged over three frames. Lower, or on one frame,
+  returns more music by the numbers, but also hiss: up to 4.5 dB of it, in
+  chance peaks that twinkle. As set, 0.1 dB of bare hiss comes back.
+* **Not at a note's start:** a bin counts only up to four times its power in
+  the frame before. Without that, sound came back ahead of the first note of
+  D'Arienzo's *El irresistible*.
+* 800 Hz to 10 kHz. Off with Decrackle off.
+
+**What it does**, the 98 pairs it was not tuned on, music lost / the rest's
+change, dB, before → with it:
+
+| | 1.2–2 kHz | 2–3 | 3–4.5 | 4.5–6 |
+|---|---|---|---|---|
+| music, whole song | −0.16 → −0.08 | −0.19 → −0.11 | −0.14 → −0.08 | −0.34 → −0.26 |
+| the rest | 0.11 → 0.10 | −0.29 → −0.25 | −0.39 → −0.35 | −1.08 → −1.02 |
+| music, quiet 40% | −0.35 → −0.18 | −0.56 → −0.33 | −0.52 → −0.37 | −0.69 → −0.59 |
+| the rest | −0.45 → −0.39 | −1.31 → −1.19 | −1.60 → −1.50 | −1.62 → −1.57 |
+
+None of the 110 is worse, counting 0.6 dB of music for a dB of the rest. The
+most changed are those the body stage works hardest on: *Milonga sentimental*
+(hissy), quiet parts at 1.2–2 kHz, music −1.54 → −0.79 dB, the rest
+−2.13 → −1.50.
+
+**Cost.** 93 ms of latency. On a Haswell i7-4790, *Tristezas de la calle
+Corrientes*, every key open: 3.75 s → 3.99 s of processing for 166 s of music
+(+6%). `--note-keep 0` is bit-identical to the core before it.
+Scripts: `research/stages/s62`–`s75`.
 
 ### Music in the top band: the back-off
 

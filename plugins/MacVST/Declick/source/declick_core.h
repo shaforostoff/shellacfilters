@@ -731,6 +731,39 @@ struct Config {
     int    lowKeepLatency = 0;       //!< whole blocks, if on
     double lowKeepR0    = 2.0, lowKeepR1 = 4.0;   //!< P0 and P1 as ratios
 
+    //! The note keep. Not user-facing; declick_cli sweeps it as --note-keep,
+    //! --note-keep-p0 and --note-keep-p1. The last stage: some of what the
+    //! stages took from held notes goes back.
+    //! A click, or a cut that follows clicks, is spread evenly over a frame
+    //! long enough to resolve a note, and has no fixed relation to one; music
+    //! the stages took is a share of the note itself. So in frames of ~93 ms
+    //! (hop N/2, a square-root Hann either side), where a bin of the output Y
+    //! is part of a note, the share of it that was taken, Re(D Y*) / |Y|^2
+    //! held to 0..1 with D the input less the output, is added back: Y times
+    //! that share, never D itself, so what D holds besides the note stays out.
+    //! A bin is part of a note by its power, averaged over the last three
+    //! frames, against the geometric mean of the noteKeepBins bins around it:
+    //! not at noteKeepP0 dB, wholly at noteKeepP1. Lower, or without the
+    //! average, more music comes back, and hiss starts to twinkle: its chance
+    //! peaks come back too. And it is only as much of a note as
+    //! noteKeepOnset times the power it had in the frame before: a note that
+    //! starts within the frame would come back ahead of its start as well.
+    //! It works from noteKeepLo to noteKeepHi; above
+    //! that nothing tells the music from the crackle.
+    //! Against other transfers of the same recordings it returns 2-3 dB of
+    //! music for each dB of the rest, where easing a stage returns 0.3-0.9.
+    //! See the README, "Notes the stages thin out: the note keep". It is off
+    //! with Decrackle off. It adds noteKeepLatency (whole blocks, ~93 ms).
+    int    noteKeep     = 1;
+    double noteKeepLo   = 800.0;
+    double noteKeepHi   = 10000.0;
+    double noteKeepP0   = 5.0;
+    double noteKeepP1   = 11.0;
+    double noteKeepOnset = 4.0;
+    int    noteKeepBins = 41;
+    int    noteKeepN    = 4096;      //!< from the sample rate alone
+    int    noteKeepLatency = 0;      //!< whole blocks, if on
+
     double rate         = 44100.0;   //!< the sample rate compute() was given
 
     int    pad          = 272;   //!< context needed either side of a block
@@ -813,6 +846,9 @@ struct Config {
             && shape == o.shape && shapeK == o.shapeK
             && pop == o.pop && popD == o.popD
             && lowKeep == o.lowKeep && lowKeepHz == o.lowKeepHz
+            && noteKeep == o.noteKeep && noteKeepN == o.noteKeepN
+            && noteKeepLo == o.noteKeepLo && noteKeepHi == o.noteKeepHi
+            && noteKeepBins == o.noteKeepBins
             && surfaceHist == o.surfaceHist
             && surfaceLo == o.surfaceLo && surfaceHi == o.surfaceHi;
     }
@@ -1213,6 +1249,11 @@ private:
     //! A sample past the crackle floor stage: into the low pop stage if it is
     //! on, else out. Out popLatency samples later. See Config::pop.
     void popPush(double y, double d);
+    //! A sample past the low pop stage: into the note keep if it is on, else
+    //! out. Out noteKeepLatency samples later. See Config::noteKeep.
+    void notePush(double y, double d);
+    //! The note keep's frame starting at its sample `start` is complete.
+    void noteHop(uint64_t start);
     //! The low pop stage's frame is complete; its first sample is low-rate
     //! sample j0 of the stream (negative while the lead-in zeros last).
     void popFrame(int64_t j0);
@@ -1619,6 +1660,18 @@ private:
     std::vector<uint8_t> m_pBad;
     std::vector<PopCand> m_pCand;
     std::vector<int> m_pOrd;
+
+    //! The note keep; see Config::noteKeep. Rings of the finished audio (m_vY),
+    //! its dry counterpart (m_vD) and what goes back (m_vR), by its sample
+    //! count m_vT. m_vP: the last kNoteFrames frames' power, bins m_vK0 .. on,
+    //! m_vNb of them; m_vL: their logs, summed. Held only while it is on.
+    enum { kNoteFrames = 3 };
+    size_t m_vMask = 0;
+    int    m_vK0 = 0, m_vNb = 0, m_vSlot = 0;
+    uint64_t m_vT = 0, m_vNextHop = 0;
+    double m_vNorm = 1.0;
+    Fft    m_vFft, m_vInv;         //!< N points, two real signals at once; N / 2, one
+    std::vector<double> m_vY, m_vD, m_vR, m_vWin, m_vP, m_vL;
 
     std::vector<double> m_madRing; //!< |forward residual| history
     int    m_madPos = 0;

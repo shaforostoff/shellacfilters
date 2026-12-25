@@ -750,7 +750,7 @@ void testRetune() {
 void allStagesOff(Config & c) {
     c.shape = 0; c.body = 0; c.fine = 0; c.micro = 0; c.mid = 0;
     c.flank = 0; c.crackleFloor = 0; c.carpet = 0; c.carpetFano = 0; c.pop = 0;
-    c.surface = 0;
+    c.surface = 0; c.noteKeep = 0;
 }
 
 void testDecrackleOff() {
@@ -924,6 +924,62 @@ void testLowKeep() {
         ++g_failures;
     }
     (void)clean;
+}
+
+//! The note keep puts back the share of held notes that the stages took, and
+//! nothing of the rest: under a dense carpet with notes in it, the notes come
+//! nearer their level in the input, by much more than the noise rises; on the
+//! carpet alone hardly anything changes; and it costs whole blocks.
+void testNoteKeep() {
+    printf("note keep\n");
+    const double sr = 44100.0;
+    const size_t N = (size_t)(8.0 * sr), from = (size_t)(4.0 * sr);
+    static const double kHz[3] = { 1318.5, 1975.5, 2637.0 };
+    std::vector<double> carpet(N), x(N);
+    Rng rng(911u);
+    for (size_t i = 0; i < N; ++i) carpet[i] = 0.004 * rng.centred();
+    for (size_t i = 500; i + 2 < N; i += 90 + (rng.next() % 120)) {
+        const double a = (rng.next() & 1u) ? 0.05 : -0.05;
+        carpet[i] += a; carpet[i + 1] -= 0.6 * a;
+    }
+    for (size_t i = 0; i < N; ++i) {
+        x[i] = carpet[i];
+        for (int q = 0; q < 3; ++q) x[i] += 0.003 * sin(6.283185307179586 * kHz[q] / sr * (double)i);
+    }
+    const Params p = Params::defaults();
+    const auto off = [](Config & c) { c.noteKeep = 0; };
+    const std::vector<double> on1 = runChannel(x, p, sr), off1 = runChannel(x, p, sr, off);
+    const std::vector<double> on0 = runChannel(carpet, p, sr), off0 = runChannel(carpet, p, sr, off);
+
+    // Each note's level in y, against what was put in, over the last 4 s.
+    const auto level = [&](const std::vector<double> & y, double hz) {
+        double c = 0.0, s = 0.0;
+        for (size_t i = from; i < N; ++i) {
+            const double w = 6.283185307179586 * hz / sr * (double)i;
+            c += y[i] * cos(w); s += y[i] * sin(w);
+        }
+        return 20.0 * log10(2.0 * sqrt(c * c + s * s) / (double)(N - from) / 0.003 + 1e-300);
+    };
+    double lostOn = 0.0, lostOff = 0.0;
+    for (int q = 0; q < 3; ++q) { lostOn += level(on1, kHz[q]) / 3.0; lostOff += level(off1, kHz[q]) / 3.0; }
+    double e = 0.0, d = 0.0;
+    for (size_t i = from; i < N; ++i) { e += off0[i] * off0[i]; d += (on0[i] - off0[i]) * (on0[i] - off0[i]); }
+    const double back = 10.0 * log10(d / e + 1e-300);
+    printf("  held notes %.2f dB with it, %.2f without; what it returns of a bare carpet %.1f dB re the output\n",
+           lostOn, lostOff, back);
+    if (!(lostOff < -0.5)) { printf("  FAIL  the stages took nothing from the notes: no test\n"); ++g_failures; }
+    if (!(lostOn > 0.5 * lostOff && lostOn < 0.2)) { printf("  FAIL  the notes did not come back\n"); ++g_failures; }
+    if (!(back < -18.0)) { printf("  FAIL  the carpet came back\n"); ++g_failures; }
+
+    Config a, b;
+    a.compute(p, sr);
+    b.noteKeep = 0;
+    b.compute(p, sr);
+    if (a.latency - b.latency != a.noteKeepLatency || a.noteKeepLatency <= 0
+        || a.noteKeepLatency % (int)kBlock != 0) {
+        printf("  FAIL  its delay is not whole blocks, or not in the latency\n");
+        ++g_failures;
+    }
 }
 
 //! The low pop stage's busy frame: a smooth 2 ms pulse on steady low notes is
@@ -1190,6 +1246,7 @@ int main() {
     testDecrackleOff();
     testDeepTop();
     testLowKeep();
+    testNoteKeep();
     testPopBusy();
     testFloorCap();
     testFineMask();
