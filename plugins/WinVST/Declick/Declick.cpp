@@ -20,6 +20,7 @@ Declick::Declick(audioMasterCallback audioMaster) :
 	             //which reads as 128 there too; 64 below, 256 above
 	C = 1.0;  //Decrackle, on
 	D = 0.0;  //Deep top-band cleaning, off
+	E = 0.0;  //Hiss cut, off
 
 	//the channels allocate on configure(), so get that out of the audio thread
 	//by doing it here at the host's guess of a sample rate. The first process
@@ -69,7 +70,7 @@ static float pinParameter(float data)
 declick::Params Declick::paramsFromControls()
 {
 	const float s[declick::Params::kSliderCount] = { A, B };
-	return declick::Params::fromSliders(s, C >= 0.5f, D >= 0.5f);
+	return declick::Params::fromSliders(s, C >= 0.5f, D >= 0.5f, E);
 }
 
 //Called at the top of every process call, because a VST finds out about sample
@@ -84,7 +85,8 @@ void Declick::updateConfig()
 	next.compute(p, rate);
 
 	//Sensitivity and Deep top-band cleaning need the same buffers, so they go
-	//in live. Model order and Decrackle resize the pipeline and cannot.
+	//in live, and so does Hiss cut between two depths. Model order, Decrackle
+	//and turning Hiss cut on or off resize the pipeline and cannot.
 	if (!needsPrime && next.structurallyEquals(cfg)
 		&& chanL.retune(next) && chanR.retune(next)) {
 		cfg = next;
@@ -159,6 +161,7 @@ VstInt32 Declick::getChunk (void** data, bool isPreset)
 	chunkData[kChunkMarker] = kChunkMarkerValue;
 	chunkData[kChunkDecrackle] = (C >= 0.5f) ? 1.0f : 0.0f;
 	chunkData[kChunkDeepTop] = (D >= 0.5f) ? 1.0f : 0.0f;
+	chunkData[kChunkHiss] = E;
 	/* Note: The way this is set up, it will break if you manage to save settings on an Intel
 	 machine and load them on a PPC Mac. However, it's fine if you stick to the machine you
 	 started with. */
@@ -182,10 +185,12 @@ VstInt32 Declick::setChunk (void* data, VstInt32 byteSize, bool isPreset)
 	 the marker is there too. */
 	C = 1.0f;
 	D = 0.0f;
-	if (byteSize >= (VstInt32)(kChunkSlots * sizeof(float))
+	E = 0.0f;
+	if (byteSize >= (VstInt32)(kChunkHiss * sizeof(float))
 		&& chunkData[kChunkMarker] == kChunkMarkerValue) {
 		C = pinParameter(chunkData[kChunkDecrackle]) >= 0.5f ? 1.0f : 0.0f;
 		D = pinParameter(chunkData[kChunkDeepTop]) >= 0.5f ? 1.0f : 0.0f;
+		if (byteSize >= (VstInt32)(kChunkSlots * sizeof(float))) E = pinParameter(chunkData[kChunkHiss]);
 	}
 	return 0;
 }
@@ -196,6 +201,7 @@ void Declick::setParameter(VstInt32 index, float value) {
         case kParamB: B = value; break;
         case kParamC: C = value; break;
         case kParamD: D = value; break;
+        case kParamE: E = value; break;
         default: break;
     }
 	//no work here: updateConfig() picks the change up on the audio thread,
@@ -208,6 +214,7 @@ float Declick::getParameter(VstInt32 index) {
         case kParamB: return B; break;
         case kParamC: return C; break;
         case kParamD: return D; break;
+        case kParamE: return E; break;
         default: break; // unknown parameter, shouldn't happen!
     } return 0.0; //we only need to update the relevant name, this is simple to manage
 }
@@ -218,6 +225,7 @@ void Declick::getParameterName(VstInt32 index, char *text) {
 		case kParamB: vst_strncpy (text, "Order", kVstMaxParamStrLen); break;
 		case kParamC: vst_strncpy (text, "Decrackl", kVstMaxParamStrLen); break;
 		case kParamD: vst_strncpy (text, "Deep top", kVstMaxParamStrLen); break;
+		case kParamE: vst_strncpy (text, "Hiss cut", kVstMaxParamStrLen); break;
         default: break; // unknown parameter, shouldn't happen!
     } //this is our labels for displaying in the VST host
 }
@@ -229,6 +237,10 @@ void Declick::getParameterDisplay(VstInt32 index, char *text) {
         case kParamB: int2string ((VstInt32)p.order, text, kVstMaxParamStrLen); break;
         case kParamC: vst_strncpy (text, (C >= 0.5f) ? "on" : "off", kVstMaxParamStrLen); break;
         case kParamD: vst_strncpy (text, (D >= 0.5f) ? "on" : "off", kVstMaxParamStrLen); break;
+        case kParamE:
+			if (p.hissCut > 0) int2string ((VstInt32)p.hissCut, text, kVstMaxParamStrLen);
+			else vst_strncpy (text, "off", kVstMaxParamStrLen);
+			break;
         default: break; // unknown parameter, shouldn't happen!
 	} //this displays the values and handles 'popups' where it's discrete choices
 }
@@ -239,6 +251,7 @@ void Declick::getParameterLabel(VstInt32 index, char *text) {
         case kParamB: vst_strncpy (text, "", kVstMaxParamStrLen); break;
         case kParamC: vst_strncpy (text, "", kVstMaxParamStrLen); break;
         case kParamD: vst_strncpy (text, "", kVstMaxParamStrLen); break;
+        case kParamE: vst_strncpy (text, "dB", kVstMaxParamStrLen); break;
 		default: break; // unknown parameter, shouldn't happen!
     }
 }

@@ -26,6 +26,8 @@ DECLARE_COMPONENT_VERSION(
     "                Off repairs only the flagged clicks; more crackle stays.\n"
     "  Deep top-band cleaning - off by default. On cleans above 4.5 kHz\n"
     "                harder, as up to 1.1.3, and takes more air with it.\n"
+    "  Hiss cut    - off by default, to 9 dB. Turns down the smooth hiss\n"
+    "                between the notes; try 4 to 6 on hissy records.\n"
     "  Bypass      - passes the audio through untouched.\n"
     "  Delta       - outputs only what the repair removes, for testing.\n"
     "\n"

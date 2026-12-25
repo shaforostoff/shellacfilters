@@ -29,7 +29,8 @@ void make(const Params & params, dsp_preset & out, bool bypass) {
     // never looks further, so it still opens this preset (without these).
     builder << (t_uint32)(p.decrackle ? 1 : 0);
     builder << (t_uint32)(p.deepTop ? 1 : 0);
-    builder << (t_uint32)(bypass ? 1 : 0);   // foobar2000's own, last
+    builder << (t_uint32)(bypass ? 1 : 0);   // foobar2000's own
+    builder << (t_uint32)p.hissCut;          // later than bypass, so after it
     builder.finish(guid(), out);
 }
 
@@ -49,14 +50,17 @@ Params parse(const dsp_preset & in, bool * bypass) {
                 parser >> tmp.dryWet >> passes >> order;
                 if (ver >= 3u) parser >> delta;       // absent before version 3
                 if (ver >= 3u) {
-                    // Decrackle, Deep top-band cleaning and Bypass, appended
+                    // Decrackle, Deep top-band cleaning, Bypass and Hiss cut, appended
                     // to version 3 later. Each one absent in a preset saved
                     // before it was reads as its default: Decrackle on, the
-                    // other two off.
-                    t_uint32 dc = 1, deep = 0, byp = 0;
+                    // others off.
+                    t_uint32 dc = 1, deep = 0, byp = 0, hiss = 0;
                     try { parser >> dc; } catch (...) { dc = 1; }
                     try { parser >> deep; } catch (...) { deep = 0; }
                     try { parser >> byp; } catch (...) { byp = 0; }
+                    try { parser >> hiss; } catch (...) { hiss = 0; }
+                    if (hiss > (t_uint32)Params::kMaxHissCut) hiss = (t_uint32)Params::kMaxHissCut;
+                    tmp.hissCut = (int)hiss;
                     tmp.decrackle = (dc != 0);
                     bypassed = (byp != 0);
                     tmp.deepTop = (deep != 0);

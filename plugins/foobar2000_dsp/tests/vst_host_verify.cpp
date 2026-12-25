@@ -88,7 +88,7 @@ struct Setting { int index; float value; };   //int, not VstInt32: this is above
   static const bool   kZeroLatency   = false;
   static const bool   kHasEditor     = false;
   static const char * const kParamNames[] =
-      { "Sensitv", "Order", "Decrackl", "Deep top" };
+      { "Sensitv", "Order", "Decrackl", "Deep top", "Hiss cut" };
   //the seven-slot layout of the builds that had seven sliders: see Declick.h
   static const int kChunkFloats = kChunkSlots;
   static const Setting * const kArm = 0;

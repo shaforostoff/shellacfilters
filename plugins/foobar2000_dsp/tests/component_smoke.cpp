@@ -259,6 +259,8 @@ struct probe_args {
     bool  foundSlider;
     bool  labelUpdated;
     bool  foundEditor;
+    bool  greyed;       // Declick: Decrackle off greys the Hiss cut row
+    bool  ungreyed;     // and back on makes it live again
     int   sliderPos;
     const wchar_t * screenshot;   // optional .bmp to write, for eyeballing the layout
 };
@@ -371,6 +373,16 @@ DWORD WINAPI dialogProbe(LPVOID param) {
         _snwprintf_s(expected, 64, _TRUNCATE, L"%.3f",
                      (double)a->sliderPos / 1000.0);
         a->labelUpdated = (wcscmp(label, expected) == 0);
+    }
+
+    // Declick's Decrackle box and Hiss cut row; the ids are in its resource.h.
+    const HWND decrackle = GetDlgItem(dlg, 2050);
+    const HWND hiss[] = { GetDlgItem(dlg, 2006), GetDlgItem(dlg, 2016), GetDlgItem(dlg, 2026) };
+    if (decrackle != NULL && hiss[0] != NULL && hiss[1] != NULL && hiss[2] != NULL) {
+        SendMessageW(decrackle, BM_CLICK, 0, 0);
+        a->greyed = !IsWindowEnabled(hiss[0]) && !IsWindowEnabled(hiss[1]) && !IsWindowEnabled(hiss[2]);
+        SendMessageW(decrackle, BM_CLICK, 0, 0);
+        a->ungreyed = IsWindowEnabled(hiss[0]) && IsWindowEnabled(hiss[1]) && IsWindowEnabled(hiss[2]);
     }
 
     if (a->screenshot != NULL) {
@@ -609,7 +621,8 @@ int wmain(int argc, wchar_t ** argv) {
     }
 
     // --- Declick's Bypass, foobar2000's own ----------------------------------
-    // The default preset with its last field, Bypass, set.
+    // The default preset with Bypass, its last field but one, set: Hiss cut
+    // follows it.
     if (isDeclick) {
         dsp_preset_impl bypassed = preset;
         {
@@ -617,7 +630,7 @@ int wmain(int argc, wchar_t ** argv) {
             data.set_size(preset.get_data_size());
             memcpy(data.get_ptr(), preset.get_data(), preset.get_data_size());
             const t_uint8 on[4] = { 1, 0, 0, 0 };
-            memcpy(data.get_ptr() + data.get_size() - 4, on, 4);
+            memcpy(data.get_ptr() + data.get_size() - 8, on, 4);
             bypassed.set_data(data.get_ptr(), data.get_size());
         }
         dsp::ptr b;
@@ -750,6 +763,10 @@ int wmain(int argc, wchar_t ** argv) {
             check(probe.foundSlider, "config dialog has the Filter slider");
             check(probe.labelUpdated, "moving a slider refreshes its value label");
             check(cb.m_count > 0, "moving a slider pushes a live preset update");
+        }
+        if (wcsstr(dllPath.c_str(), L"foo_dsp_declick.dll") != NULL) {
+            check(probe.greyed, "Decrackle off greys the Hiss cut row");
+            check(probe.ungreyed, "and Decrackle on makes it live again");
         }
         if (cb.m_count > 0) {
             dsp::ptr fromDialog;

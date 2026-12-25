@@ -930,6 +930,78 @@ void testLowKeep() {
 //! nothing of the rest: under a dense carpet with notes in it, the notes come
 //! nearer their level in the input, by much more than the noise rises; on the
 //! carpet alone hardly anything changes; and it costs whole blocks.
+//! The hiss cut (Config::hissCut): hiss alone falls by its depth, partials in
+//! it stay, a loud broadband passage passes, and it adds no latency.
+void testHissCut() {
+    printf("hiss cut\n");
+    const double sr = 44100.0;
+    const size_t N = (size_t)(12.0 * sr), loud = (size_t)(9.0 * sr);
+    static const double kHz[3] = { 4186.0, 5588.0, 7040.0 };
+    std::vector<double> x(N);
+    Rng rng(77u);
+    for (size_t i = 0; i < N; ++i) {
+        x[i] = (i >= loud ? 0.06 : 0.003) * rng.centred();
+        for (int q = 0; q < 3; ++q) x[i] += 0.003 * sin(6.283185307179586 * kHz[q] / sr * (double)i);
+    }
+    const Params p = Params::defaults();
+    const std::vector<double> a = runChannel(x, p, sr);
+    const std::vector<double> b = runChannel(x, p, sr, [](Config & c) { c.hissCut = 6.0; });
+    // Over 5..8 s: each partial's level, and what is left without them. The
+    // partials' amplitudes by projection, then the rest through 1 - z^-2,
+    // which weighs the middle of the band: the cut stops at 20 kHz.
+    const auto look = [&](const std::vector<double> & y, size_t from, size_t to, double * part) {
+        std::vector<double> r(y.begin() + (ptrdiff_t)from, y.begin() + (ptrdiff_t)to);
+        *part = 0.0;
+        for (int q = 0; q < 3; ++q) {
+            const double w = 6.283185307179586 * kHz[q] / sr;
+            double c = 0.0, s = 0.0;
+            for (size_t i = 0; i < r.size(); ++i) { c += r[i] * cos(w * (double)i); s += r[i] * sin(w * (double)i); }
+            c *= 2.0 / (double)r.size(); s *= 2.0 / (double)r.size();
+            for (size_t i = 0; i < r.size(); ++i) r[i] -= c * cos(w * (double)i) + s * sin(w * (double)i);
+            *part += 10.0 * log10(c * c + s * s + 1e-300) / 3.0;
+        }
+        double e = 0.0;
+        for (size_t i = 2; i < r.size(); ++i) { const double d = r[i] - r[i - 2]; e += d * d; }
+        return 10.0 * log10(e + 1e-300);
+    };
+    double pa, pb, la, lb;
+    const double ha = look(a, (size_t)(5.0 * sr), (size_t)(8.0 * sr), &pa), hb = look(b, (size_t)(5.0 * sr), (size_t)(8.0 * sr), &pb);
+    const double va = look(a, (size_t)(9.5 * sr), (size_t)(11.0 * sr), &la), vb = look(b, (size_t)(9.5 * sr), (size_t)(11.0 * sr), &lb);
+    printf("  hiss %.2f dB, partials %.2f dB, a loud passage %.2f dB\n", hb - ha, pb - pa, vb - va);
+    if (!(hb - ha < -4.0 && hb - ha > -6.5)) { printf("  FAIL  the hiss did not fall by its depth\n"); ++g_failures; }
+    if (!(fabs(pb - pa) < 0.3)) { printf("  FAIL  the partials moved\n"); ++g_failures; }
+    if (!(fabs(vb - va) < 0.1)) { printf("  FAIL  the loud passage was cut\n"); ++g_failures; }
+    Config c, d;
+    c.compute(p, sr);
+    d.hissCut = 6.0;
+    d.compute(p, sr);
+    if (c.latency != d.latency || c.hissHist != 0 || d.hissHist <= 0) { printf("  FAIL  its latency, or it is on by default\n"); ++g_failures; }
+
+    // The user's control: the same cut, whole dB off a 0..1 slider; between
+    // two depths it goes in live, on or off it does not.
+    Params q = Params::defaults(), deeper = q, bare = q;
+    q.hissCut = 6;
+    deeper.hissCut = 9;
+    if (runChannel(x, q, sr) != b) { printf("  FAIL  Params::hissCut is not Config's\n"); ++g_failures; }
+    Config on, more, none;
+    on.compute(q, sr);
+    more.compute(deeper, sr);
+    bare.hissCut = 6;
+    bare.decrackle = false;
+    none.compute(bare, sr);
+    Channel ch;
+    ch.configure(on);
+    if (!ch.retune(more) || ch.retune(c) || none.hissHist != 0) { printf("  FAIL  what goes in live, or it runs with Decrackle off\n"); ++g_failures; }
+    const float s[Params::kSliderCount] = { 0.9f, 0.4677f };
+    const float at[6] = { -1.0f, 0.0f, 0.66f, 1.0f, 7.0f, (float)NAN };
+    const int want[6] = { 0, 0, 6, 9, 9, 0 };
+    for (int i = 0; i < 6; ++i) {
+        const Params r = Params::fromSliders(s, true, false, at[i]);
+        if (r.hissCut != want[i]) { printf("  FAIL  slider %g reads %d dB\n", (double)at[i], r.hissCut); ++g_failures; }
+    }
+    if (q == Params::defaults()) { printf("  FAIL  Params == does not see hissCut\n"); ++g_failures; }
+}
+
 void testNoteKeep() {
     printf("note keep\n");
     const double sr = 44100.0;
@@ -1340,6 +1412,7 @@ int main() {
     testDeepTop();
     testLowKeep();
     testNoteKeep();
+    testHissCut();
     testPopBusy();
     testFloorCap();
     testFineMask();

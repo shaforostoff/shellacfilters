@@ -162,6 +162,14 @@ void usage() {
         "  --note-keep-p0 <dB> A bin this far over those around it starts to count as\n"
         "                     part of a note (default 5)\n"
         "  --note-keep-p1 <dB> ... and from this far over it, wholly (default 11)\n"
+        "  --hiss-cut <dB>    The hiss cut: how far the hiss between the partials is\n"
+        "                     turned down (default 0: off)\n"
+        "  --hiss-lo <Hz>     ... from here up (default 1500)\n"
+        "  --hiss-p0 <dB>     A partial this far over the bins around starts to stay (default 2)\n"
+        "  --hiss-p1 <dB>     ... and here it stays whole (default 6)\n"
+        "  --hiss-o0 <dB>     This far over the hiss's floor the cut starts to open (default 5)\n"
+        "  --hiss-o1 <dB>     ... and here it is open (default 15)\n"
+        "  --hiss-rel <0..1>, --hiss-q <0..1>, --hiss-win <s>  See Config::hissCut\n"
         "  --crackle-floor <0|1>\n"
         "                     Lowers the floor dense crackle forms, a spectral denoiser\n"
         "                     on the output under the fine stage's key (default 1)\n"
@@ -302,6 +310,15 @@ const ConfigFlag kConfigFlags[] = {
     DBL("--note-keep-p0",          noteKeepP0),
     DBL("--note-keep-p1",          noteKeepP1),
     DBL("--note-keep-onset",       noteKeepOnset),
+    DBL("--hiss-cut",             hissCut),
+    DBL("--hiss-lo",              hissLo),
+    DBL("--hiss-p0",              hissP0),
+    DBL("--hiss-p1",              hissP1),
+    DBL("--hiss-o0",              hissO0),
+    DBL("--hiss-o1",              hissO1),
+    DBL("--hiss-rel",             hissRel),
+    DBL("--hiss-q",               hissQ),
+    DBL("--hiss-win",             hissWin),
     INT("--flank",                 flank),
     DBL("--flank-pad-ms",          flankPadMs),
     DBL("--flank-hz",              flankHz),

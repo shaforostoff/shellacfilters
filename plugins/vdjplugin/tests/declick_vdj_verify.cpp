@@ -182,21 +182,23 @@ void testSliders() {
 
     // Sensitivity and Model order keep the ids they had among seven sliders,
     // so the positions VirtualDJ saved under them still land.
-    static const int ids[4] = { 1, 6, 9, 10 };
-    check(cb.declared.size() == 4, "two sliders and two switches declared");
-    bool allSliders = cb.declared.size() == 4;
+    static const int ids[5] = { 1, 6, 9, 10, 11 };
+    check(cb.declared.size() == 5, "three sliders and two switches declared");
+    bool allSliders = cb.declared.size() == 5;
     for (size_t i = 0; allSliders && i < cb.declared.size(); ++i) {
-        const int type = (i < 2) ? VDJPARAM_SLIDER : VDJPARAM_SWITCH;
+        const int type = (i < 2 || i == 4) ? VDJPARAM_SLIDER : VDJPARAM_SWITCH;
         if (cb.declared[i].type != type) allSliders = false;
         if (cb.declared[i].id != ids[i]) allSliders = false;
     }
-    check(allSliders, "sliders with ids 1 and 6, then Decrackle at 9 and Deep top-band cleaning at 10");
-    check(cb.declared.size() == 4 && cb.declared[2].def == 1.0f
+    check(allSliders, "sliders with ids 1 and 6, then Decrackle at 9, Deep top-band cleaning at 10 and Hiss cut at 11");
+    check(cb.declared.size() == 5 && cb.declared[2].def == 1.0f
           && cb.declared[2].id == vdj::DeclickEngine::kDecrackle,
           "Decrackle opens switched on");
-    check(cb.declared.size() == 4 && cb.declared[3].def == 0.0f
+    check(cb.declared.size() == 5 && cb.declared[3].def == 0.0f
           && cb.declared[3].id == vdj::DeclickEngine::kDeepTop,
           "Deep top-band cleaning opens switched off");
+    check(cb.declared.size() == 5 && cb.declared[4].def == 0.0f
+          && cb.declared[4].id == vdj::DeclickEngine::kHiss, "Hiss cut opens at off");
     check(engine.warmStart().enabled(), "the warm start is on, with no switch to turn it off");
 
     // The declared defaults are what VirtualDJ opens a fresh effect on, so they

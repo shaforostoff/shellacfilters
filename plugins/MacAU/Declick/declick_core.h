@@ -84,6 +84,12 @@ struct Params {
     //! way. Nothing to do with Decrackle off, where those stages are off.
     //! Config::compute() applies it.
     bool  deepTop;
+    //! The hiss cut, in whole dB, 0 (off, the default) .. kMaxHissCut: how far
+    //! the smooth hiss between the partials is turned down from ~1.5 kHz up;
+    //! see Config::hissCut, which this sets. Nothing with Decrackle off: it
+    //! works in the note keep's frames.
+    int   hissCut;
+    enum { kMaxHissCut = 9 };
 
     static Params defaults() {
         Params p;
@@ -117,6 +123,7 @@ struct Params {
         p.delta       = false;
         p.decrackle   = true;
         p.deepTop     = false;
+        p.hissCut     = 0;
         return p;
     }
     //! What a user can reach. Every stage added after the AR repair - body,
@@ -126,7 +133,7 @@ struct Params {
     //! repair, Repair depth or Passes moves the ground all of them stand on,
     //! into combinations nobody has heard. The plug-ins therefore expose only
     //! Sensitivity, Model order (64, 128 or 256), Decrackle, Deep top-band
-    //! cleaning and, where there is a place for it, delta. This puts every other field back to its
+    //! cleaning, Hiss cut and, where there is a place for it, delta. This puts every other field back to its
     //! default - Dry/Wet included, at 1: a declicker blended with its input
     //! gives the clicks back only 6 dB down at half wet, so there was no
     //! setting between bypass and full worth having - and Model order on the
@@ -139,13 +146,14 @@ struct Params {
     enum { kSliderCount = 2 };
     //! The plug-in formats' two sliders, each 0..1 and pinned there, in the
     //! order Sensitivity, Model order, and the Decrackle and Deep top-band
-    //! cleaning switches; everything else is default.
+    //! cleaning switches; `hiss` is the Hiss cut slider, 0..1 for 0..kMaxHissCut
+    //! dB in whole dB, pinned likewise. Everything else is default.
     //! Model order reads its slider the way the old 16 .. 256-in-eights one
     //! did and snaps that to 64, 128 or 256, so a position saved by an older
     //! build lands on the nearest of the three: 0 on 64, 0.4677 (the old
     //! default) and 0.5 on 128, 1 on 256.
     static Params fromSliders(const float s[kSliderCount], bool decrackle = true,
-                              bool deepTop = false);
+                              bool deepTop = false, float hiss = 0.0f);
     //! A Model order slider position that reads as snapOrder(order) both here
     //! and on the old 16 .. 256 slider: 0.2097, 0.4677 or 1. For writing a
     //! preset an older build can open as it sounds here.
@@ -788,6 +796,34 @@ struct Config {
     int    noteKeepN    = 4096;      //!< from the sample rate alone
     int    noteKeepLatency = 0;      //!< whole blocks, if on
 
+    //! The hiss cut. Off (0) unless Params::hissCut sets it; declick_cli
+    //! takes it as --hiss-cut and sweeps the rest as
+    //! --hiss-*. What is left of a hissy record once the clicks are out is
+    //! smooth hiss, which no click stage may take. In the note keep's frames,
+    //! on their transform, the bed between the partials is turned down by up
+    //! to hissCut dB; a partial stays, by the note keep's test but a lower bar:
+    //! wholly at hissP1 dB over the bins around, not at all at hissP0.
+    //! The bed is each bin's power held to 6 times the geometric mean around
+    //! it, summed over ~330 Hz every ~170 Hz: too wide for hiss to move it by
+    //! chance, so nothing twinkles. Its floor is the hissQ quantile of that
+    //! over the last hissWin seconds. The cut is whole up to hissO0 dB over
+    //! the floor and gone at hissO1, so loud and bright passages keep their
+    //! top; its opening falls back by hissRel a frame. From hissLo up, ramped
+    //! in over the half octave below. It needs noteKeep, and hissMin seconds
+    //! of history (a warm start brings them). No latency of its own.
+    //! See the README, "Smooth hiss: the hiss cut".
+    double hissCut      = 0.0;       //!< dB
+    double hissLo       = 1500.0;    //!< Hz
+    double hissP0       = 2.0;       //!< dB over the bins around
+    double hissP1       = 6.0;
+    double hissO0       = 5.0;
+    double hissO1       = 15.0;
+    double hissRel      = 0.3;
+    double hissQ        = 0.15;
+    double hissWin      = 20.0;      //!< seconds
+    double hissMin      = 3.0;       //!< seconds
+    int    hissHist     = 0;         //!< frames in hissWin, from the rate; 0 off
+
     double rate         = 44100.0;   //!< the sample rate compute() was given
 
     int    pad          = 272;   //!< context needed either side of a block
@@ -873,6 +909,7 @@ struct Config {
             && noteKeep == o.noteKeep && noteKeepN == o.noteKeepN
             && noteKeepLo == o.noteKeepLo && noteKeepHi == o.noteKeepHi
             && noteKeepBins == o.noteKeepBins
+            && hissHist == o.hissHist && hissLo == o.hissLo
             && surfaceHist == o.surfaceHist
             && surfaceLo == o.surfaceLo && surfaceHi == o.surfaceHi;
     }
@@ -974,6 +1011,12 @@ struct Carpet {
     double fRing[kCarpetMax] = {};
 };
 
+//! The hiss cut's place in its history; see Config::hissCut.
+struct Hiss {
+    int pos = 0, have = 0;
+    bool ready = false;     //!< every floor has been taken
+};
+
 //! The surface key's state, its history apart; see Config::surface. The band's
 //! filter; the frame being taken, its sums of the 2nd and 4th powers and its
 //! blocks so far; the ring's place and fill; frames since the key was last
@@ -994,7 +1037,7 @@ struct Surface {
 //! that goes on streaming the channel it warmed and still starts others warm
 //! afterwards - VirtualDJ's, which catches that channel up with the play head
 //! and swaps it in - without a third channel to hold the pass. ~20 kB: the
-//! carpet key's two rings, the surface key's and the crackle floor ceiling.
+//! carpet key's two rings, the surface key's, the hiss cut's and the crackle floor ceiling.
 class WarmState {
 public:
     WarmState() {}
@@ -1002,7 +1045,7 @@ public:
     bool valid() const { return m_valid; }
     void clear() { m_valid = false; }
     size_t heapBytes() const {
-        return m_nWarm.capacity() * sizeof(double) + m_sfRing.capacity() * sizeof(float);
+        return m_nWarm.capacity() * sizeof(double) + (m_sfRing.capacity() + m_hRing.capacity()) * sizeof(float);
     }
 
 private:
@@ -1010,6 +1053,8 @@ private:
     bool   m_valid = false;
     Config m_cfg;
     Carpet m_c;
+    Hiss m_h;
+    std::vector<float> m_hRing;
     Surface m_sf;
     uint64_t m_warmBlocks = 0;
     uint64_t m_nWarmT = 0;
@@ -1703,6 +1748,17 @@ private:
     Fft    m_vFft, m_vInv;         //!< N points, two real signals at once; N / 2, one
     std::vector<float> m_vX;      //!< beside m_vD: what of it is a loud pop
     std::vector<double> m_vY, m_vD, m_vR, m_vWin, m_vP, m_vL;
+    //! The hiss cut; see Config::hissCut. m_vKeep: how many of the m_vNb bins
+    //! the note keep may return. m_hBands bands, kHissStep bins apart, the
+    //! first centred kHissStep bins into them; m_hRing their beds' history,
+    //! m_hSort a band's to select in, m_hFloor the floors, m_hOpen how far each
+    //! is open, m_hRamp the ramp at the lower edge by bin.
+    enum { kHissStep = 16 };
+    void hissFrame(const double * P);
+    int    m_vKeep = 0, m_hBands = 0;
+    Hiss   m_h;
+    std::vector<float> m_hRing, m_hSort;
+    std::vector<double> m_hFloor, m_hOpen, m_hRamp, m_hCut;
 
     std::vector<double> m_madRing; //!< |forward residual| history
     int    m_madPos = 0;

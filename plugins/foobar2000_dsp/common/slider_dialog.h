@@ -36,6 +36,9 @@ namespace slider_dialog {
 //! `offText` marks a slider whose bottom position means off or automatic
 //! rather than `lo`: the parameter is 0 there, and the remaining steps cover
 //! `lo` to `hi`. NULL if the row has no such position. `help` is the hover text.
+//!
+//! The row is greyed while the checkbox `needsId` is clear; 0 for never. Last,
+//! so rows that leave it out get 0.
 template <class Params>
 struct slider {
     float Params::* real;
@@ -50,6 +53,7 @@ struct slider {
     const wchar_t * suffix;
     const wchar_t * offText;
     const wchar_t * help;
+    short           needsId;
 };
 
 //! A checkbox, for `field`; NULL is the preset's bypass. Greyed while the
@@ -110,6 +114,13 @@ void refresh_label(HWND dlg, const slider<Params> & r, double v) {
 
 template <class D>
 void refresh_enabled(HWND dlg) {
+    for (const auto & r : D::sliders) {
+        if (!r.needsId) continue;
+        const BOOL on = IsDlgButtonChecked(dlg, r.needsId) == BST_CHECKED;
+        EnableWindow(GetDlgItem(dlg, r.labelId), on);
+        EnableWindow(GetDlgItem(dlg, r.sliderId), on);
+        EnableWindow(GetDlgItem(dlg, r.valueId), on);
+    }
     for (const auto & c : D::checks)
         if (c.needsId)
             EnableWindow(GetDlgItem(dlg, c.id), IsDlgButtonChecked(dlg, c.needsId) == BST_CHECKED);

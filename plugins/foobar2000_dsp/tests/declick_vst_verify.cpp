@@ -391,12 +391,13 @@ void testChunk() {
     a.setParameter(kParamB, 0.2f);
     a.setParameter(kParamC, 0.0f);   // both switches away from their defaults
     a.setParameter(kParamD, 1.0f);
+    a.setParameter(kParamE, 0.66f);  // Hiss cut, 6 dB
 
     void * blob = NULL;
     const VstInt32 size = a.getChunk(&blob, true);
     char d[96]; snprintf(d, sizeof d, "%d bytes", (int)size);
-    check(size == (VstInt32)(kChunkSlots * sizeof(float)) && kChunkSlots == 10,
-          "a chunk is the old seven-float layout, then the marker and the two switches", d);
+    check(size == (VstInt32)(kChunkSlots * sizeof(float)) && kChunkSlots == 11,
+          "a chunk is the old seven-float layout, then the marker, the two switches and Hiss cut", d);
 
     const float * slots = (const float *)blob;
     snprintf(d, sizeof d, "%.4f %.4f %.4f %.4f", slots[1], slots[2], slots[3], slots[4]);
@@ -414,8 +415,40 @@ void testChunk() {
     snprintf(d, sizeof d, "%.3f, %s, %.0f, %.0f", b.getParameter(kParamA), t,
              b.getParameter(kParamC), b.getParameter(kParamD));
     check(b.getParameter(kParamA) == 0.11f && atof(t) == 64.0 && b.getParameter(kParamC) == 0.0f
-          && b.getParameter(kParamD) == 1.0f,
+          && b.getParameter(kParamD) == 1.0f && b.getParameter(kParamE) == 0.66f,
           "every parameter survives a chunk round trip", d);
+
+    // A chunk from before Hiss cut ends at the switches: they load, it is off.
+    {
+        Declick c(hostCallback);
+        c.setParameter(kParamE, 1.0f);
+        c.setChunk(blob, (VstInt32)(kChunkHiss * sizeof(float)), true);
+        check(c.getParameter(kParamC) == 0.0f && c.getParameter(kParamD) == 1.0f
+              && c.getParameter(kParamE) == 0.0f, "a chunk from before Hiss cut loads its switches, Hiss cut off");
+    }
+
+    // Hiss cut is the core's: whole dB, the same latency.
+    {
+        Declick h(hostCallback);
+        memset(t, 0, sizeof t);
+        h.getParameterDisplay(kParamE, t);
+        check(strcmp(t, "off") == 0, "Hiss cut opens off", t);
+        h.setParameter(kParamE, 0.66f);
+        std::vector<double> inL, inR, oL, oR;
+        std::vector<int> at;
+        makeSignal(inL, inR, at, 20000, true);
+        runBlocks(h, inL, inR, oL, oR, oneBlockSize(512));
+        declick::Params p = wrapperDefaults();
+        p.hissCut = 6;
+        declick::Config cc;
+        cc.compute(p, (double)kRate);
+        char dl[64];
+        snprintf(dl, sizeof dl, "latency %d, core %d, cut %.0f dB", (int)h.getGetTailSize(), cc.latency, cc.hissCut);
+        check(h.getGetTailSize() == cc.latency && cc.hissCut == 6.0, "Hiss cut keeps the latency", dl);
+        memset(t, 0, sizeof t);
+        h.getParameterDisplay(kParamE, t);
+        check(atof(t) == 6.0, "and displays its dB", t);
+    }
 
     // Decrackle is the core's: off, the plug-in is the AR repair alone, with
     // that latency, and the same output as the core run that way.

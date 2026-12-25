@@ -19,7 +19,7 @@
 
 #include "declick_core.h"
 
-//Sensitivity, Model order, Decrackle and Deep top-band cleaning: the controls
+//Sensitivity, Model order, Decrackle, Deep top-band cleaning and Hiss cut: the controls
 //Params::restrictToControls() keeps. The other four the stages after the AR
 //repair were tuned against at their defaults, so they are not offered, and nor
 //is Dry/Wet, which was index 2 before Decrackle took it.
@@ -28,7 +28,8 @@ enum {
 	kParamB =1,  //Order: 64, 128 or 256
 	kParamC =2,  //Decrackle: off below 0.5, on from it
 	kParamD =3,  //Deep top-band cleaning: off below 0.5, on from it
-  kNumParameters = 4
+	kParamE =4,  //Hiss cut: 0 off, to 1 = 9 dB, in whole dB
+  kNumParameters = 5
 }; //
 
 //A chunk keeps the seven-float layout of the builds that had seven sliders, so
@@ -38,7 +39,8 @@ enum {
 //Decrackle and Deep top-band cleaning go after them, behind a marker: older
 //builds read seven floats and stop, and a seven-float chunk from one of them
 //has no marker where this build looks for it, so it reads as the defaults,
-//Decrackle on and Deep top-band cleaning off.
+//Decrackle on and Deep top-band cleaning off. Hiss cut came later still, last:
+//a chunk that ends before it reads as off.
 enum {
 	kChunkSensitivity = 0,
 	kChunkOrder = 5,
@@ -46,7 +48,8 @@ enum {
 	kChunkMarker = 7,
 	kChunkDecrackle = 8,
 	kChunkDeepTop = 9,
-	kChunkSlots = 10
+	kChunkHiss = 10,
+	kChunkSlots = 11
 };
 const float kChunkMarkerValue = 8051.0f;   //"the switches follow"; no slider gives it
 
@@ -91,9 +94,10 @@ private:
     float B;
     float C;
     float D;
+    float E;
     float chunk[kChunkSlots];   //!< what getChunk() hands the host, which never frees it
 
-	//A..D are the host's 0..1 controls; these turn them into the core's units,
+	//A..E are the host's 0..1 controls; these turn them into the core's units,
 	//and reconfigure or retune the two channels when anything actually moved.
 	declick::Params paramsFromControls();
 	void updateConfig();

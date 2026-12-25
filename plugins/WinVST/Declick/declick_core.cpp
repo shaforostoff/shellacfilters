@@ -2027,7 +2027,8 @@ void Params::restrictToControls() {
     sanitize();
 }
 
-Params Params::fromSliders(const float s[kSliderCount], bool decrackle, bool deepTop) {
+Params Params::fromSliders(const float s[kSliderCount], bool decrackle, bool deepTop,
+                           float hiss) {
     float v[kSliderCount];
     for (int i = 0; i < kSliderCount; ++i) v[i] = (s[i] > 0.0f) ? ((s[i] < 1.0f) ? s[i] : 1.0f) : 0.0f;   // NaN to 0
     Params p = defaults();
@@ -2035,6 +2036,7 @@ Params Params::fromSliders(const float s[kSliderCount], bool decrackle, bool dee
     p.order       = snapOrder(16 + 8 * (int)(v[1] * 30.999f));
     p.decrackle   = decrackle;
     p.deepTop     = deepTop;
+    p.hissCut     = (hiss > 0.0f) ? (int)((hiss < 1.0f ? hiss : 1.0f) * (float)kMaxHissCut + 0.5f) : 0;   // NaN to 0
     p.sanitize();
     return p;
 }
@@ -2060,13 +2062,16 @@ void Params::sanitize() {
     if (order < (int)kMinOrder) order = (int)kMinOrder;
     if (order > (int)kMaxOrder) order = (int)kMaxOrder;
     order &= ~1;                                   // keep it even
+    if (hissCut < 0) hissCut = 0;
+    if (hissCut > (int)kMaxHissCut) hissCut = (int)kMaxHissCut;
 }
 
 bool Params::operator==(const Params & o) const {
     return sensitivity == o.sensitivity && extent == o.extent
         && maxLengthMs == o.maxLengthMs && depth == o.depth && passes == o.passes
         && order == o.order && dryWet == o.dryWet && delta == o.delta
-        && decrackle == o.decrackle && deepTop == o.deepTop;
+        && decrackle == o.decrackle && deepTop == o.deepTop
+        && hissCut == o.hissCut;
 }
 
 // ---------------------------------------------------------------------------
@@ -2156,6 +2161,7 @@ void Config::compute(const Params & pIn, double sampleRate) {
         fineAlpha  = 2.0;
         microAlpha = 2.0;
     }
+    if (p.hissCut > 0) hissCut = (double)p.hissCut;
 
     // Sensitivity 0..1 maps onto the trigger threshold, in robust sigmas.
     // 6.0 catches only unmistakable clicks; 2.5 is aggressive enough to start
@@ -2271,6 +2277,17 @@ void Config::compute(const Params & pIn, double sampleRate) {
         if (noteKeepLo < edge) noteKeepLo = edge;
         if (!(noteKeepHi > noteKeepLo + hz)) noteKeep = 0;
         noteKeepLatency = noteKeep ? noteKeepN : 0;
+        // The hiss cut's history is of its frames, half of one apart.
+        hissHist = 0;
+        if (noteKeep && hissCut > 0.0) {
+            if (hissLo < 1.5 * noteKeepLo) hissLo = 1.5 * noteKeepLo;
+            if (!(hissO1 > hissO0)) hissO1 = hissO0 + 1e-6;
+            if (!(hissP1 > hissP0)) hissP1 = hissP0 + 1e-6;
+            hissHist = (int)(hissWin * sampleRate / (double)(n / 2));
+            if (hissHist < 16) hissHist = 16;
+            if (hissHist > 4096) hissHist = 4096;
+            if (hissLo > 0.35 * sampleRate) hissHist = 0;
+        }
     }
     latency = pad + (int)kBlock + lowKeepLatency + bodyLatency + flankStage
             + crackleFloorLatency + popLatency + noteKeepLatency;
@@ -3108,6 +3125,42 @@ void Channel::configure(const Config & cfg) {
         const double hz = cfg.rate / (double)N;
         m_vK0 = (int)ceil(cfg.noteKeepLo / hz) - h;
         m_vNb = (int)floor(cfg.noteKeepHi / hz) + h - m_vK0 + 1;
+        m_vKeep = m_vNb - h;
+        m_hBands = 0;
+        m_h = Hiss();
+        // The hiss cut's reach: up to 20 kHz, or as near half the rate as the
+        // bins around allow. Room for it is held whether or not it is on, so
+        // that turning it on takes no memory on the audio thread.
+        int nbMost = (int)floor(dmin(20000.0, 0.5 * cfg.rate - (double)(h + 2) * hz) / hz) + h - m_vK0 + 1;
+        if (nbMost < m_vNb) nbMost = m_vNb;
+        {
+            const size_t bands = (size_t)(nbMost / (int)kHissStep);
+            size_t hist = (size_t)(cfg.hissWin * cfg.rate / (double)(N / 2)) + 1;
+            if (hist > 4096) hist = 4096;
+            m_hRing.reserve(bands * hist);
+            m_hSort.reserve(hist);
+            m_hFloor.reserve(bands);
+            m_hOpen.reserve(bands);
+            m_hCut.reserve(bands);
+            m_hRamp.reserve((size_t)nbMost);
+            m_vP.reserve((size_t)kNoteFrames * (size_t)nbMost);
+            m_vL.reserve((size_t)nbMost + 1);
+        }
+        if (cfg.hissHist > 0) {
+            m_vNb = nbMost;
+            m_hBands = m_vNb / (int)kHissStep - 1;
+            m_hRamp.assign((size_t)m_vNb, 0.0);
+            for (int b = 0; b < m_vNb; ++b) {
+                const double u = 1.0 + 2.0 * log((double)(m_vK0 + b) * hz / cfg.hissLo) / log(2.0);
+                m_hRamp[(size_t)b] = dmin(dmax(u, 0.0), 1.0);
+            }
+        }
+        m_hRing.assign((size_t)m_hBands * (size_t)cfg.hissHist, 0.0f);
+        m_hSort.assign((size_t)cfg.hissHist, 0.0f);
+        m_hFloor.assign((size_t)m_hBands, 0.0);
+        m_hOpen.assign((size_t)m_hBands, 1.0);
+        m_hCut.assign((size_t)m_hBands, 0.0);
+        if (!m_hBands) m_hRamp.clear();
         const size_t ring = (size_t)N;       // a power of two
         m_vMask = ring - 1;
         m_vY.assign(ring, 0.0);
@@ -3119,10 +3172,12 @@ void Channel::configure(const Config & cfg) {
         m_vP.assign((size_t)kNoteFrames * (size_t)m_vNb, 0.0);
         m_vL.assign((size_t)m_vNb + 1, 0.0);
         m_vFft.configure(N, 2 * N, 0);
-        m_vInv.configure(N / 2, N, m_vK0 + m_vNb);
+        m_vInv.configure(N / 2, N, m_vK0 + nbMost);
     } else {
         m_vMask = 0;
-        m_vK0 = m_vNb = 0;
+        m_vK0 = m_vNb = m_vKeep = m_hBands = 0;
+        m_h = Hiss();
+        m_hRing.clear(); m_hSort.clear(); m_hFloor.clear(); m_hOpen.clear(); m_hRamp.clear(); m_hCut.clear();
         m_vY.clear(); m_vD.clear(); m_vR.clear(); m_vX.clear(); m_vWin.clear(); m_vP.clear(); m_vL.clear();
         m_vFft.clear();
         m_vInv.clear();
@@ -3178,7 +3233,8 @@ size_t Channel::heapBytes() const {
             + m_pC.capacity() + m_pE.capacity() + m_pEb.capacity() + m_pW.capacity()
             + m_pRc.capacity() + m_pG.capacity() + m_pCh.capacity() + m_pTmp.capacity()
             + m_vY.capacity() + m_vD.capacity() + m_vR.capacity() + m_vWin.capacity()
-            + m_vP.capacity() + m_vL.capacity())
+            + m_vP.capacity() + m_vL.capacity()
+            + m_hFloor.capacity() + m_hOpen.capacity() + m_hRamp.capacity() + m_hCut.capacity())
              * sizeof(double)
            + m_kS.capacity() + m_kPend.capacity() * sizeof(KeepRun)
            + (m_pX.capacity() + m_vX.capacity()) * sizeof(float)
@@ -3188,7 +3244,7 @@ size_t Channel::heapBytes() const {
            + m_runs.capacity() * sizeof(int)
            + (m_bCount.capacity()
               + m_flRun.capacity() + m_flOrder.capacity()) * sizeof(int)
-           + m_sfRing.capacity() * sizeof(float)
+           + (m_sfRing.capacity() + m_hRing.capacity() + m_hSort.capacity()) * sizeof(float)
            + m_wFft.heapBytes() + m_bFft.heapBytes() + m_fFft.heapBytes() + m_mFft.heapBytes()
            + m_nFft.heapBytes() + m_vFft.heapBytes() + m_vInv.heapBytes();
 }
@@ -3239,6 +3295,9 @@ void Channel::copyWarm(To & to, const From & w) {
     std::copy(w.m_nWarm.begin(), w.m_nWarm.end(), to.m_nWarm.begin());
     to.m_sf = w.m_sf;
     std::copy(w.m_sfRing.begin(), w.m_sfRing.end(), to.m_sfRing.begin());
+    to.m_h = w.m_h;
+    to.m_h.ready = false;       // the floors are taken again from the ring
+    std::copy(w.m_hRing.begin(), w.m_hRing.end(), to.m_hRing.begin());
 }
 
 //! "Taken nothing since" is m_seen, which resetPath() zeroes and every
@@ -3248,6 +3307,7 @@ bool Channel::saveWarm(WarmState & s) const {
     if (m_warming || m_seen != 0) return false;
     if (s.m_nWarm.size() != m_nWarm.size()) s.m_nWarm.assign(m_nWarm.size(), 0.0);
     if (s.m_sfRing.size() != m_sfRing.size()) s.m_sfRing.assign(m_sfRing.size(), 0.0f);
+    if (s.m_hRing.size() != m_hRing.size()) s.m_hRing.assign(m_hRing.size(), 0.0f);
     copyWarm(s, *this);
     s.m_cfg = m_cfg;
     s.m_valid = true;
@@ -3258,7 +3318,8 @@ bool Channel::adoptWarm(const WarmState & s) {
     reset();
     if (!s.m_valid || !m_cfg.structurallyEquals(s.m_cfg)
         || m_nWarm.size() != s.m_nWarm.size()
-        || m_sfRing.size() != s.m_sfRing.size()) return false;
+        || m_sfRing.size() != s.m_sfRing.size()
+        || m_hRing.size() != s.m_hRing.size()) return false;
     copyWarm(*this, s);
     return true;
 }
@@ -3354,6 +3415,7 @@ void Channel::resetPath() {
     zero(m_vR);
     zero(m_vX);
     zero(m_vP);
+    std::fill(m_hOpen.begin(), m_hOpen.end(), 1.0);
     m_vSlot = 0;
     m_vT = 0;
     m_vNextHop = (uint64_t)m_cfg.noteKeepN;
@@ -3400,6 +3462,7 @@ void Channel::resetPath() {
 void Channel::resetCarpet() {
     m_c = Carpet();
     m_sf = Surface();       // `have` is 0, so the ring's old frames are out
+    m_h = Hiss();           // likewise
 }
 
 void Channel::resetFloorHistory() {
@@ -4860,7 +4923,58 @@ void Channel::notePush(double y, double d, double pop) {
     if (t >= (uint64_t)m_cfg.noteKeepLatency) emitMixed(wasY, wasD);
     if (t + 1 == m_vNextHop) {
         m_vNextHop += (uint64_t)(m_cfg.noteKeepN / 2);
-        if (!m_warming) noteHop(t + 1 - (uint64_t)m_cfg.noteKeepN);
+        if (!m_warming || m_hBands > 0) noteHop(t + 1 - (uint64_t)m_cfg.noteKeepN);
+    }
+}
+
+//! The bed of every band in this frame, into its history, and from that how
+//! deep each is cut; see Config::hissCut. P: this frame's power; m_vL: the
+//! running sums of the logs of the last three frames' summed.
+void Channel::hissFrame(const double * P) {
+    const int h = m_cfg.noteKeepBins / 2, S = (int)kHissStep, W = m_cfg.hissHist, nb = m_vNb;
+    const double * L = &m_vL[0];
+    double * cut = &m_hCut[0];          // the bed first
+    double all = 0.0;
+    double last = 0.0;                  // the half band below, which two bands share
+    for (int j = -1; j < m_hBands; ++j) {
+        double s = 0.0;
+        for (int b = (j + 1) * S; b < (j + 2) * S; ++b) {
+            const int a = (b > h) ? b - h : 0, z = (b + h + 1 < nb) ? b + h + 1 : nb;
+            const double most = 2.0 * exp((L[z] - L[a]) / (double)(z - a));    // 6 x a third
+            s += dmin(P[b], most);
+        }
+        if (j >= 0) {
+            cut[j] = (last + s) / (double)(2 * S);
+            all += cut[j];
+        }
+        last = s;
+    }
+    // Digital silence is no floor: under -120 dB a bin's share, nothing.
+    if (all > 1e-12 * 0.5 * (double)m_cfg.noteKeepN * (double)m_hBands) {
+        for (int j = 0; j < m_hBands; ++j) m_hRing[(size_t)(j * W + m_h.pos)] = (float)cut[j];
+        if (++m_h.pos >= W) m_h.pos = 0;
+        if (m_h.have < W) ++m_h.have;
+    }
+    const bool enough = (double)m_h.have * 0.5 * (double)m_cfg.noteKeepN >= m_cfg.hissMin * m_cfg.rate;
+    if (m_warming || !enough) {
+        for (int j = 0; j < m_hBands; ++j) cut[j] = 0.0;
+        return;
+    }
+    // A sixteenth of the floors a frame, all of them the first time.
+    const int step = m_h.ready ? 16 : 1, q = (int)(m_cfg.hissQ * (double)(m_h.have - 1));
+    for (int j = m_h.ready ? (m_h.pos & 15) : 0; j < m_hBands; j += step) {
+        const float * r = &m_hRing[(size_t)(j * W)];
+        std::copy(r, r + m_h.have, m_hSort.begin());
+        std::nth_element(m_hSort.begin(), m_hSort.begin() + q, m_hSort.begin() + m_h.have);
+        m_hFloor[(size_t)j] = (double)m_hSort[(size_t)q];
+    }
+    m_h.ready = true;
+    const double slope = 1.0 / (m_cfg.hissO1 - m_cfg.hissO0), dB = -0.11512925464970229 * m_cfg.hissCut;
+    for (int j = 0; j < m_hBands; ++j) {
+        const double r = 10.0 * log10((cut[j] + 1e-30) / (m_hFloor[(size_t)j] + 1e-30));
+        const double o = dmin(dmax((r - m_cfg.hissO0) * slope, 0.0), 1.0);
+        const double open = m_hOpen[(size_t)j] = dmax(o, m_hOpen[(size_t)j] * m_cfg.hissRel);
+        cut[j] = 1.0 - exp(dB * (1.0 - open));
     }
 }
 
@@ -4891,13 +5005,17 @@ void Channel::noteHop(uint64_t start) {
         const double yr = 0.5 * (re[k] + re[N - k]), yi = 0.5 * (im[k] - im[N - k]);
         P[b] = yr * yr + yi * yi;
     }
-    if (!took) return;                  // it stays as it is
+    const bool hiss = m_hBands > 0;
+    if (!took && !hiss) return;         // it stays as it is
     const double * P0 = &m_vP[0], * P1 = P0 + nb, * P2 = P1 + nb;
     double * L = &m_vL[0];              // running sums, so a floor is one difference
     L[0] = 0.0;
     for (int b = 0; b < nb; ++b) L[b + 1] = L[b] + log(P0[b] + P1[b] + P2[b] + 1e-20);
+    if (hiss) hissFrame(P);
+    if (m_warming) return;
     const double toLn = 0.23025850929940458, lo = m_cfg.noteKeepP0 * toLn;
     const double slope = 1.0 / ((m_cfg.noteKeepP1 - m_cfg.noteKeepP0) * toLn);
+    const double hLo = m_cfg.hissP0 * toLn, hSlope = 1.0 / ((m_cfg.hissP1 - m_cfg.hissP0) * toLn);
     // What goes back, into the half-length transform a real signal needs.
     const int M = N / 2;
     double * gr = &m_vInv.re[0];
@@ -4905,14 +5023,29 @@ void Channel::noteHop(uint64_t start) {
     bool any = false;
     for (int b = h; b < nb - h; ++b) {
         const double over = (L[b + 1] - L[b]) - (L[b + h + 1] - L[b - h]) / (double)w;
-        if (!(over > lo)) continue;
+        const bool part = over > lo && took && b < m_vKeep;     // may come back
+        const double down = hiss ? m_hRamp[(size_t)b] : 0.0;
+        if (!part && !(down > 0.0)) continue;
         const int k = K0 + b;
         const double yr = 0.5 * (re[k] + re[N - k]), yi = 0.5 * (im[k] - im[N - k]);
-        const double dr = 0.5 * (im[k] + im[N - k]), di = 0.5 * (re[N - k] - re[k]);
-        const double share = dmin((dr * yr + di * yi) / (yr * yr + yi * yi + 1e-20), 1.0);
-        if (!(share > 0.0)) continue;
-        const double held = dmin(m_cfg.noteKeepOnset * before[b] / (P[b] + 1e-20), 1.0);
-        const double g = share * held * dmin((over - lo) * slope, 1.0);
+        double g = 0.0;
+        if (part) {
+            const double dr = 0.5 * (im[k] + im[N - k]), di = 0.5 * (re[N - k] - re[k]);
+            const double share = dmin((dr * yr + di * yi) / (yr * yr + yi * yi + 1e-20), 1.0);
+            if (share > 0.0) {
+                const double held = dmin(m_cfg.noteKeepOnset * before[b] / (P[b] + 1e-20), 1.0);
+                g = share * held * dmin((over - lo) * slope, 1.0);
+            }
+        }
+        if (down > 0.0) {
+            // Between the centres of the bands either side.
+            const double at = (double)b / (double)kHissStep - 1.0;
+            const int j = (at <= 0.0) ? 0 : (int)dmin(at, (double)(m_hBands - 1));
+            const double f = dmin(dmax(at - (double)j, 0.0), 1.0), c0 = m_hCut[(size_t)j];
+            const double c = c0 + f * (m_hCut[(size_t)(j + 1 < m_hBands ? j + 1 : j)] - c0);
+            g -= c * down * (1.0 - dmin(dmax((over - hLo) * hSlope, 0.0), 1.0));
+        }
+        if (g == 0.0) continue;
         if (!any) {
             memset(gr, 0, (size_t)M * sizeof(double));
             memset(gi, 0, (size_t)M * sizeof(double));

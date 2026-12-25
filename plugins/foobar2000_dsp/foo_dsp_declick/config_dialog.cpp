@@ -64,6 +64,14 @@ struct Dialog {
           L"the balance. 256 models the music better and changes clean records least, but misses more "
           L"of the short clicks on heavily crackled transfers. 64 costs about 0.6x the CPU of 128 and "
           L"gives up surprisingly little - the one to pick on a slow machine; 256 costs about 2.4x." },
+
+        { NULL, &Params::hissCut,
+          IDC_SLIDER_HISS,        IDC_LABEL_HISS,        IDC_VALUE_HISS,           9,  1.0,  9.0, 0, false, L" dB", L"off",
+          L"How far the smooth hiss between the notes is turned down, from about 1.5 kHz up. For "
+          L"records whose hiss stays once the clicks are out: try 4 to 6 dB. The notes "
+          L"themselves are left alone, but the faintest ones lose a little with the hiss, and at "
+          L"the higher settings what hiss is left may be heard to breathe. Off by default. Needs "
+          L"Decrackle on.", IDC_DECRACKLE },
     };
 
     static constexpr slider_dialog::check<Params> checks[] = {

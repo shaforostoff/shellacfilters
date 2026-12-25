@@ -100,6 +100,7 @@ const int k_max_ticks = 20;
     bool                             _delta;
 
     NSMutableArray<NSSlider *> *     _sliders;
+    NSMutableArray<NSTextField *> *  _labels;
     NSMutableArray<NSTextField *> *  _readouts;
     NSMutableArray<NSButton *> *     _optionBoxes; // one per spec->options
     NSButton *                       _deltaBox;
@@ -124,6 +125,7 @@ const int k_max_ticks = 20;
     const slider_panel::spec & s = *_spec;
 
     _sliders  = [NSMutableArray arrayWithCapacity:s.count];
+    _labels   = [NSMutableArray arrayWithCapacity:s.count];
     _readouts = [NSMutableArray arrayWithCapacity:s.count];
 
     NSMutableArray<NSArray<NSView *> *> * cells = [NSMutableArray array];
@@ -156,6 +158,7 @@ const int k_max_ticks = 20;
         readout.toolTip = help;
 
         [_sliders addObject:slider];
+        [_labels addObject:label];
         [_readouts addObject:readout];
         [cells addObject:@[ label, slider, readout ]];
     }
@@ -258,6 +261,25 @@ const int k_max_ticks = 20;
         _optionBoxes[k].state = (_values[_spec->count + k] != 0.0) ? NSControlStateValueOn
                                                                    : NSControlStateValueOff;
     _deltaBox.state = _delta ? NSControlStateValueOn : NSControlStateValueOff;
+    [self refreshEnabled];
+}
+
+// Greys whatever needs an option that is not ticked, as the Windows dialog
+// does. A label has no greyed look of its own, so its colour is set.
+- (void)refreshEnabled {
+    for (size_t i = 0; i < _spec->count; ++i) {
+        const int needs = _spec->rows[i].needs;
+        if (needs == 0) continue;
+        const BOOL on = _values[_spec->count + needs - 1] != 0.0;
+        NSColor * colour = on ? [NSColor labelColor] : [NSColor disabledControlTextColor];
+        _sliders[i].enabled = on;
+        _labels[i].textColor = colour;
+        _readouts[i].textColor = colour;
+    }
+    for (size_t k = 0; k < _spec->optionCount; ++k) {
+        const int needs = _spec->options[k].needs;
+        if (needs != 0) _optionBoxes[k].enabled = _values[_spec->count + needs - 1] != 0.0;
+    }
 }
 
 - (void)push {
@@ -285,6 +307,7 @@ const int k_max_ticks = 20;
     const size_t k = (size_t)sender.tag;
     if (k >= _spec->optionCount) return;
     _values[_spec->count + k] = (sender.state == NSControlStateValueOn) ? 1.0 : 0.0;
+    [self refreshEnabled];
     [self push];
 }
 

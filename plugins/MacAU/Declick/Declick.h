@@ -77,15 +77,17 @@ static const float kDefaultValue_ParamF = 0.4677f;  //Order, 128 - 64 below, 256
 static const float kDefaultValue_ParamG = 1.0f;  //Dry/Wet, retired: storage only
 static const float kDefaultValue_ParamH = 1.0f;  //Decrackle, on
 static const float kDefaultValue_ParamI = 0.0f;  //Deep top-band cleaning, off
+static const float kDefaultValue_ParamJ = 0.0f;  //Hiss cut, off; 1 is 9 dB, in whole dB
 
 static CFStringRef kParameterAName = CFSTR("Sensitv");
 static CFStringRef kParameterFName = CFSTR("Order");
 static CFStringRef kParameterHName = CFSTR("Decrackle");
 static CFStringRef kParameterIName = CFSTR("Deep top-band cleaning");
+static CFStringRef kParameterJName = CFSTR("Hiss cut");
 
-//Sensitivity, Model order, Decrackle and Deep top-band cleaning: the controls
+//Sensitivity, Model order, Decrackle, Deep top-band cleaning and Hiss cut: the controls
 //Params::restrictToControls() keeps. The first two have the IDs they had when
-//there were seven sliders; the two switches came later and take the next free
+//there were seven sliders; the other three came later and take the next free
 //ones. IDs 1..4 - Extent, MaxLen, Depth, Passes - and 6, Dry/Wet, still exist
 //as storage: AudioUnitSDK throws on restoring a saved state that names an
 //indexed parameter it does not have, which would refuse every preset an older
@@ -97,8 +99,9 @@ enum {
 	kParam_G =6,            //Dry/Wet, retired: storage only
 	kParam_H =7,            //Decrackle, a switch: on from 0.5
 	kParam_I =8,            //Deep top-band cleaning, a switch: on from 0.5
-	kParameterSlots=9,
-	kNumberOfParameters=4   //the ones a host sees
+	kParam_J =9,            //Hiss cut: 0 off, to 1 = 9 dB, in whole dB
+	kParameterSlots=10,
+	kNumberOfParameters=5   //the ones a host sees
 };
 
 #pragma mark ____Declick
@@ -125,7 +128,7 @@ public:
 												 AudioUnitParameterID	inParameterID,
 												 AudioUnitParameterInfo	&outParameterInfo);
 
-	//the three live IDs out of the seven indexed slots: see the enum above
+	//the live IDs out of the indexed slots: see the enum above
 	virtual	ComponentResult		GetParameterList(AudioUnitScope			inScope,
 												 AudioUnitParameterID	*outParameterList,
 												 UInt32					&outNumParameters);

@@ -332,11 +332,13 @@ The sliders are mapped exactly as in the VST2 ports — a slider position has
 to mean the same thing in every port or the measurements in the foobar2000
 README stop describing any of them. `declick_vdj_verify` and `dehum_vdj_verify`
 pin the default positions against `Params::defaults()`. Declick now offers
-only **Sensitivity** (id 1) and **Model order** (id 6), the ids they had among
-the seven, and two switches: **Decrackle** (id 9, on by default; off is the
+**Sensitivity** (id 1) and **Model order** (id 6), the ids they had among
+the seven, two switches: **Decrackle** (id 9, on by default; off is the
 AR repair alone, every later stage off) and **Deep top-band cleaning** (id 10,
-off by default; on, the top band is cleaned as hard as up to 1.1.3). See the
-foobar2000 README, *Decrackle off* and *Clip ×4 and Deep top-band cleaning*.
+off by default; on, the top band is cleaned as hard as up to 1.1.3). A third
+slider, **Hiss cut** (id 11, off by default, to 9 dB in whole dB), turns down
+the smooth hiss between the notes. See the foobar2000 README, *Decrackle off*,
+*Clip ×4 and Deep top-band cleaning* and *Smooth hiss: the hiss cut*.
 Dry/Wet (id 7) is gone and the repair is always fully wet;
 VirtualDJ's own effect switch is the bypass. The warm start (see
 [below](#warm-start-declick)) is always on; the switch it had at id 8 is gone.

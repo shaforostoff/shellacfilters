@@ -8,7 +8,7 @@
 /////////////////////////////////////////////////////////////////////////////
 // Configuration dialog
 
-IDD_DECLICK DIALOGEX 0, 0, 292, 104
+IDD_DECLICK DIALOGEX 0, 0, 292, 126
 STYLE DS_SETFONT | DS_MODALFRAME | DS_FIXEDSYS | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "Declick"
 FONT 8, "MS Shell Dlg", 400, 0, 0x1
@@ -21,13 +21,17 @@ BEGIN
     CONTROL         "",IDC_SLIDER_ORDER,"msctls_trackbar32",TBS_HORZ | TBS_AUTOTICKS | WS_TABSTOP,62,31,178,15
     RTEXT           "128",IDC_VALUE_ORDER,244,34,41,8,SS_NOTIFY
 
-    AUTOCHECKBOX    "De&crackle: take the crackle around the clicks too",IDC_DECRACKLE,62,52,223,10
-    AUTOCHECKBOX    "Deep &top-band cleaning: more crackle off above 4.5 kHz",IDC_DEEPTOP,62,64,223,10
-    PUSHBUTTON      "&Defaults",IDC_DEFAULTS,7,82,54,15
-    AUTOCHECKBOX    "&Bypass",IDC_BYPASS,74,84,44,10
-    AUTOCHECKBOX    "D&elta",IDC_DELTA,124,84,44,10
-    DEFPUSHBUTTON   "OK",IDOK,177,82,54,15
-    PUSHBUTTON      "Cancel",IDCANCEL,235,82,50,15
+    LTEXT           "Hiss cut",IDC_LABEL_HISS,7,56,52,8,SS_NOTIFY
+    CONTROL         "",IDC_SLIDER_HISS,"msctls_trackbar32",TBS_HORZ | TBS_AUTOTICKS | WS_TABSTOP,62,53,178,15
+    RTEXT           "off",IDC_VALUE_HISS,244,56,41,8,SS_NOTIFY
+
+    AUTOCHECKBOX    "De&crackle: take the crackle around the clicks too",IDC_DECRACKLE,62,74,223,10
+    AUTOCHECKBOX    "Deep &top-band cleaning: more crackle off above 4.5 kHz",IDC_DEEPTOP,62,86,223,10
+    PUSHBUTTON      "&Defaults",IDC_DEFAULTS,7,104,54,15
+    AUTOCHECKBOX    "&Bypass",IDC_BYPASS,74,106,44,10
+    AUTOCHECKBOX    "D&elta",IDC_DELTA,124,106,44,10
+    DEFPUSHBUTTON   "OK",IDOK,177,104,54,15
+    PUSHBUTTON      "Cancel",IDCANCEL,235,104,50,15
 END
 
 /////////////////////////////////////////////////////////////////////////////

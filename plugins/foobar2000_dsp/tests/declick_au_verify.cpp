@@ -392,21 +392,22 @@ void testParameterInfo() {
     Declick fx((AudioUnit)0);
 
     // What a host enumerates: the two sliders, by the IDs they had when
-    // there were seven, then Decrackle at 7 and Deep top-band cleaning at 8.
+    // there were seven, then Decrackle at 7, Deep top-band cleaning at 8 and Hiss
+    // cut at 9.
     UInt32 count = 99;
-    check(fx.GetParameterList(kAudioUnitScope_Global, NULL, count) == noErr && count == 4,
-          "the parameter list counts four");
+    check(fx.GetParameterList(kAudioUnitScope_Global, NULL, count) == noErr && count == 5,
+          "the parameter list counts five");
     AudioUnitParameterID ids[9] = { 99, 99, 99, 99, 99, 99, 99, 99, 99 };
     fx.GetParameterList(kAudioUnitScope_Global, ids, count);
-    check(count == 4 && ids[0] == 0 && ids[1] == 5 && ids[2] == 7 && ids[3] == 8 && ids[4] == 99,
-          "and lists IDs 0, 5, 7 and 8");
-    check(fx.Globals()->GetIndexedParameterCount() == 9,
-          "nine indexed slots, so older saved states restore");
+    check(count == 5 && ids[0] == 0 && ids[1] == 5 && ids[2] == 7 && ids[3] == 8 && ids[4] == 9 && ids[5] == 99,
+          "and lists IDs 0, 5, 7, 8 and 9");
+    check(fx.Globals()->GetIndexedParameterCount() == 10,
+          "ten indexed slots, so older saved states restore");
 
-    static const AudioUnitParameterID live[4] = { kParam_A, kParam_F, kParam_H, kParam_I };
-    static const char * names[4] = { "Sensitv", "Order", "Decrackle", "Deep top-band cleaning" };
+    static const AudioUnitParameterID live[5] = { kParam_A, kParam_F, kParam_H, kParam_I, kParam_J };
+    static const char * names[5] = { "Sensitv", "Order", "Decrackle", "Deep top-band cleaning", "Hiss cut" };
     bool named = true, ranged = true, flagged = true, defaulted = true;
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < 5; ++i) {
         AudioUnitParameterInfo info;
         memset(&info, 0, sizeof info);
         if (fx.GetParameterInfo(kAudioUnitScope_Global, live[i], info) != noErr) {
@@ -421,7 +422,7 @@ void testParameterInfo() {
         // the constructor actually set
         if (info.defaultValue != fx.GetParameter(live[i])) defaulted = false;
     }
-    check(named, "the four parameters are named, in the VST's order");
+    check(named, "the five parameters are named, in the VST's order");
     check(ranged, "every parameter is 0..1");
     check(flagged, "every parameter is readable and writable");
     check(defaulted, "the advertised default is the one the constructor set");
@@ -435,10 +436,11 @@ void testParameterInfo() {
             hidden = false;
     }
     check(hidden, "the storage-only slots 1..4 and 6 (Dry/Wet) have no info");
-    check(fx.GetParameterInfo(kAudioUnitScope_Global, (AudioUnitParameterID)9, info)
+    check(fx.GetParameterInfo(kAudioUnitScope_Global, (AudioUnitParameterID)10, info)
           == kAudioUnitErr_InvalidParameter, "an out-of-range parameter is refused");
     check(fx.GetParameter(kParam_H) == 1.0f, "Decrackle opens on");
     check(fx.GetParameter(kParam_I) == 0.0f, "Deep top-band cleaning opens off");
+    check(fx.GetParameter(kParam_J) == 0.0f, "Hiss cut opens off");
 
     // What a restored older state does: its Extent, MaxLen, Depth, Passes and
     // Dry/Wet land in the slots and change nothing.

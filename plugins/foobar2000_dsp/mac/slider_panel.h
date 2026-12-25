@@ -40,8 +40,11 @@ namespace slider_panel {
 //!
 //! `choices`, if set, holds steps + 1 values and position k means choices[k]
 //! instead of the linear mapping - for a parameter that has only a few valid
-//! values and those not evenly spaced. Last, so rows that leave it out get
-//! NULL.
+//! values and those not evenly spaced.
+//!
+//! `needs`, if not 0, is the option - counted from 1 - that has to be ticked
+//! for the row to be live; it is greyed otherwise. These two are last, so rows
+//! that leave them out get neither.
 struct row {
     const char *   label;
     int            steps;
@@ -51,15 +54,17 @@ struct row {
     const char *   offText;
     const char *   help;
     const double * choices;
+    int            needs;
 };
 
 //! A checkbox of the component's own. `help` may be NULL. A row of its own
 //! under the sliders, or with `besideDelta` beside the delta checkbox, ahead
-//! of it, on the Defaults button's row.
+//! of it, on the Defaults button's row. `needs` as in a row.
 struct option {
     const char * label;
     const char * help;
     bool         besideDelta;
+    int          needs;
 };
 
 //! Everything the panel knows about one component. `values` always has one

@@ -11,12 +11,15 @@
 
 #define IDC_SLIDER_SENSITIVITY      2001
 #define IDC_SLIDER_ORDER            2005
+#define IDC_SLIDER_HISS             2006
 
 #define IDC_VALUE_SENSITIVITY       2011
 #define IDC_VALUE_ORDER             2015
+#define IDC_VALUE_HISS              2016
 
 #define IDC_LABEL_SENSITIVITY       2021
 #define IDC_LABEL_ORDER             2025
+#define IDC_LABEL_HISS              2026
 
 #define IDC_DEFAULTS                2030
 #define IDC_DELTA                   2040

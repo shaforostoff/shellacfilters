@@ -50,6 +50,7 @@ void compare(const declick::Params & got, const declick::Params & want,
     check(got.delta  == want.delta,  "delta");
     check(got.decrackle == want.decrackle, "decrackle");
     check(got.deepTop == want.deepTop, "deepTop");
+    check(got.hissCut == want.hissCut, "hissCut");
 }
 
 declick::Params roundTrip(const declick::Params & in) {
@@ -104,6 +105,7 @@ int main() {
         p.delta       = true;
         p.decrackle   = false;
         p.deepTop     = true;
+        p.hissCut     = 6;
         compare(roundTrip(p), p, "non-default values round-trip");
         p.order = 64;
         compare(roundTrip(p), p, "order 64 round-trips");
@@ -203,6 +205,7 @@ int main() {
         p.delta       = true;
         p.decrackle   = false;
         p.deepTop     = true;
+        p.hissCut     = 6;
         dsp_preset_impl preset;
         declick_preset::make(p, preset);
         dsp_preset_parser parser(preset);
@@ -217,7 +220,7 @@ int main() {
         check(delta == 1u, "delta");
     }
 
-    // 4e. Bypass, foobar2000's own, last: it round-trips, it is
+    // 4e. Bypass, foobar2000's own, after the switches: it round-trips, it is
     //     off when not asked for and in a preset from before it, and it moves
     //     nothing in front of it.
     {
@@ -227,6 +230,7 @@ int main() {
         p.delta       = true;
         p.decrackle   = false;
         p.deepTop     = true;
+        p.hissCut     = 6;
         bool bypass = false;
         dsp_preset_impl preset;
         declick_preset::make(p, preset, true);
@@ -270,6 +274,28 @@ int main() {
         bool bypass = true;
         compare(declick_preset::parse(preset, &bypass), p, "preset without deepTop");
         check(!bypass, "and bypass off");
+    }
+
+    // 4g. A preset that ends at Bypass, from before Hiss cut, reads it off and
+    //     everything in front of it as saved; one past the top lands on it.
+    {
+        declick::Params p = declick::Params::defaults();
+        p.sensitivity = 0.8125f;
+        p.deepTop     = true;
+        for (int k = 0; k < 2; ++k) {
+            dsp_preset_impl preset;
+            dsp_preset_builder builder;
+            builder << (t_uint32)3;
+            builder << p.sensitivity << p.extent << p.maxLengthMs << p.depth << p.dryWet;
+            builder << (t_uint32)p.passes << (t_uint32)p.order << (t_uint32)0;
+            builder << (t_uint32)1 << (t_uint32)1 << (t_uint32)1;   // decrackle, deepTop, bypass
+            if (k) { builder << (t_uint32)0xFFFFFFFFu; p.hissCut = declick::Params::kMaxHissCut; }
+            builder.finish(declick_preset::guid(), preset);
+            bool bypass = false;
+            compare(declick_preset::parse(preset, &bypass), p,
+                    k ? "preset with a Hiss cut past the top" : "preset without hissCut");
+            check(bypass, "and bypass on");
+        }
     }
 
     // 5. A preset belonging to somebody else is ignored, not misread.

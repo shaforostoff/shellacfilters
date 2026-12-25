@@ -388,6 +388,7 @@ int main() {
     Config cTune; { Params p = Params::defaults(); p.sensitivity = 0.95f;
                     p.depth = 0.7f; p.dryWet = 0.4f; p.passes = 3;
                     cTune.compute(p, rate); }
+    Config cHiss; { Params p = Params::defaults(); p.hissCut = 6; cHiss.compute(p, rate); }
 
     const std::vector<double> sig = signal(R * 6, rate);
     std::vector<double> sink((size_t)cfg.maxBlock * 4, 0.0);
@@ -699,6 +700,14 @@ int main() {
         arm();
         pushChunks(chan, sig, R, sink);
         requireQuiet("wrapper: audio after the moves");
+
+        // Room for the hiss cut is held while it is off.
+        applyParams(chan, cfg, sink);
+        arm();
+        applyParams(chan, cHiss, sink);
+        pushChunks(chan, sig, 5 * R, sink);
+        applyParams(chan, cfg, sink);
+        requireQuiet("wrapper: Hiss cut on, five seconds, and off again");
     }
 
     // --- the wrapper's warm start ------------------------------------------

@@ -263,7 +263,8 @@ Add *Declick (AR interpolation)* to the chain and press **Configure selected**.
 | **Model order** | **64**, **128** (default) or **256**. Higher orders model the music better, so they change clean records least, and remove isolated clicks better; but they also predict some short clicks well enough to miss them on heavily crackled transfers. 128 is the balance. 64 costs about 0.6× the CPU of 128 and gives up surprisingly little — the one for a slow machine; 256 costs about 2.1×. In the VST2, AU and VirtualDJ ports the slider reads as the old 16–256-in-eights one did, snapped to the nearest of the three (below 96 → 64, below 192 → 128), so positions saved by older builds keep their meaning. See [Choosing settings](#choosing-settings) and [Does more CPU help?](#does-more-cpu-help). |
 | **Decrackle** | On by default. Off, Declick is the AR detect-and-interpolate repair and nothing else: the shape fit, the body, fine, micro and mid stages, the flank repair and the crackle floor are off, and so are the carpet and Poisson keys, which only gate them. Those stages work on the audio around the flagged samples, and on some records some of what they take is music; with Decrackle off, only the flagged samples change, and below 1.2 kHz most of them are given their low band back (the [low keep](#the-low-keep), which is on either way). More crackle stays (the carpet under the clicks, and the bodies and ringing of the clicks that are repaired). Off also cuts the latency from ~350 ms to ~48 ms at 44.1 kHz and the CPU to about 0.4×. A checkbox in foobar2000, a switch in the VST2 (`Decrackl`), AU and VirtualDJ ports. See [Decrackle off](#decrackle-off-the-ar-repair-alone). |
 | **Deep top-band cleaning** | Off by default. On, the fine and micro stages clip each bin from 4.5 kHz up to twice its background instead of four times, as Declick did up to 1.1.3: more of the fine crackle goes, and more of the air — cymbals, bright strings, sibilants — with it. It goes in live, and the latency does not change. It does nothing with Decrackle off, where those stages are off; the foobar2000 dialog greys it out then. A checkbox in foobar2000, a switch in the VST2 (`Deep top`), AU and VirtualDJ ports. See [Clip ×4 and Deep top-band cleaning](#clip-4-and-deep-top-band-cleaning). |
-| **Bypass** | Passes the audio through untouched, for comparing against the repair. Ticking it first plays out what is already in the pipeline, processed, so nothing is skipped or repeated; unticking it starts the pipeline afresh (one latency's worth of audio is held back, as after a Model order move, with no warm start). Latency is 0 while it is on. Saved with the preset, last, after the two switches, so older builds still read it and ignore it. foobar2000 only: the other hosts have a bypass of their own. |
+| **Hiss cut** | Off by default; 1 to 9 dB. How far the smooth hiss that stays once the clicks are out is turned down between the notes, from about 1.5 kHz up. For hissy records: try 4–6 dB. The notes are left alone, but the faintest lose a little with the hiss, and at the higher settings what hiss is left may be heard to breathe. No latency, ~8% more CPU; moving between two depths goes in live, turning it on or off restarts the pipeline as a Model order move does. It does nothing with Decrackle off, and the foobar2000 dialog greys it then. A slider in every port: in the VST2 (`Hiss cut`), AU and VirtualDJ 0 is off and 1 is 9 dB, in whole dB. See [the hiss cut](#smooth-hiss-the-hiss-cut). |
+| **Bypass** | Passes the audio through untouched, for comparing against the repair. Ticking it first plays out what is already in the pipeline, processed, so nothing is skipped or repeated; unticking it starts the pipeline afresh (one latency's worth of audio is held back, as after a Model order move, with no warm start). Latency is 0 while it is on. Saved with the preset, after the two switches, so older builds still read it and ignore it. foobar2000 only: the other hosts have a bypass of their own. |
 | **Delta** | Delta monitoring, for testing: outputs input minus output, so you hear what the repair takes out. It should be crackle and clicks and nothing else; music heard in it is collateral damage, and the cue to lower Sensitivity. Saved with the preset, so untick it when done. foobar2000 only. |
 
 ### Decrackle off: the AR repair alone
@@ -318,6 +319,9 @@ The VST2 chunk appends the two switches after the seven old slots, behind a
 marker, so an older build reads its seven and a seven-slot chunk reads as the
 defaults. The AU gives them IDs 7 and 8: a state saved with them does **not**
 restore in an older AU build, which refuses indexed IDs it does not have.
+Hiss cut came last in each: after Bypass in the foobar2000 preset, slot 11 of
+the VST2 chunk, AU ID 9, VirtualDJ id 11. A preset that ends before it reads as
+off.
 VirtualDJ declares them as switches at ids 9 and 10, after the sliders.
 
 That is all a user can reach. The core still has Extent (0.5), Max repair
@@ -341,7 +345,7 @@ Model order snapped to the nearest of 64/128/256, and its Extent, Max repair,
 Repair depth, Passes and Dry/Wet are ignored (a chain saved with Dry/Wet at 0,
 once a bypass, now repairs). Written the other way, Dry/Wet goes out as 1, so
 an older build opens a new preset fully wet. The VST2 parameter list is now
-Sensitv, Order, Decrackl and Deep top: Decrackl took index 2, which was
+Sensitv, Order, Decrackl, Deep top and Hiss cut: Decrackl took index 2, which was
 Dry/Wet, so host automation recorded on Dry/Wet by an older build would now
 move Decrackle. The AU keeps Dry/Wet's ID 6 as unlisted storage, and VirtualDJ leaves
 its id 7 unused.
@@ -2820,6 +2824,54 @@ most changed are those the body stage works hardest on: *Milonga sentimental*
 Corrientes*, every key open: 3.75 s → 3.99 s of processing for 166 s of music
 (+6%). `--note-keep 0` is bit-identical to the core before it.
 Scripts: `research/stages/s62`–`s75`.
+
+### Smooth hiss: the hiss cut
+
+The **Hiss cut** control (`Params::hissCut`, 0–9 dB; `Config::hissCut`,
+`declick_cli --hiss-cut <dB>`). **Off by default.**
+
+**What was left.** Two transfers of Canaro's *Milonga del 900* (1933), a
+"hissy" `.mp3` and the TangoTunes `.m4a`, and his *Milonga sentimental*. With
+the clicks out, what stands between the notes is smooth hiss, which the click
+stages may not take: at 1–5 kHz in the `.mp3`s, up to the top in the `.m4a`.
+Letting the crackle floor stage above 4.5 kHz makes the hiss wobble (see
+[its section](#the-floor-under-dense-crackle-the-crackle-floor-stage-on)).
+
+**The cut** works in the note keep's 93 ms frames, on their transform.
+
+* A partial stays: by the note keep's test, but wholly from 6 dB over the bins
+  around and not at all at 2 (the note keep: 11 and 5). The bed between the
+  partials is turned down, up to `hissCut` dB.
+* The bed is summed over ~330 Hz, so chance peaks of hiss do not open it.
+* The cut is whole up to 5 dB over the bed's floor (its 15 % quantile over the
+  last 20 s) and gone at 15 dB, so loud and bright passages keep their top.
+* From 1.5 kHz.
+
+**Against another transfer, lined up,** quiet 40 % of the frames, music / the
+rest, dB, on top of what Declick takes; the bed: the median bin's level there;
+wobble: how much more the hiss's level moves, 1 = as before:
+
+| 6 dB | 1.5–2 kHz | 2–3 | 3–4.5 | 4.5–6 | bed, 1.5–6 kHz | wobble |
+|---|---|---|---|---|---|---|
+| *Milonga del 900* `.mp3` | −0.5 / −0.9 | −0.7 / −1.0 | −0.7 / −1.5 | −1.1 / −3.1 | −2.7 to −4.5 | 1.13–1.23 |
+| *Milonga del 900* `.m4a` | −0.4 / −0.4 | −0.5 / −0.3 | −0.4 / −0.5 | −0.4 / −1.3 | −2.2 to −4.3 | 1.07–1.23 |
+| *Milonga sentimental* | −0.4 / −0.4 | −0.5 / −0.4 | −0.7 / −1.7 | −1.5 / −3.8 | −2.5 to −4.6 | 1.10–1.22 |
+
+Above 6 kHz the two transfers share next to nothing (coherence under 0.1).
+
+**"The rest" is not the hiss below 3.5 kHz.** It holds every difference between
+the two transfers, and there those outweigh the hiss, so the first version of
+the cut, from 3.5 kHz with the note keep's own bar, looked useless lower down.
+With hiss of the same colour and level added to clean transfers, and one gain
+run on the music and on the hiss apart (`s88`, 1.5–4.5 kHz, quiet frames), the
+hiss falls by 3.4–4.2 dB and the music by 0.2–1.0 dB (*Invierno*, *Poema*) or
+1.8–2.6 (*Milonga sentimental*, whose own hiss counts as music there). A gain
+that knows both apart gets 4.1–5.5 dB for 0.3–2.3. The bar at 2–6 dB rather than
+5–11 spares a quarter to a half of the music lost.
+
+**Why it is off.** No key was found: over 110 pairs these three have no more
+hiss for their music than many transfers that need no such cut.
+No latency. Scripts: `research/stages/s76`–`s91`.
 
 ### Music in the top band: the back-off
 

@@ -18,6 +18,11 @@ namespace {
 
 // Only the controls Params::restrictToControls() keeps: the stages after the
 // AR repair were tuned with the rest at their defaults.
+
+// Decrackle's place in k_options, counted from 1: what Hiss cut and Deep
+// top-band cleaning are greyed without, as in the Windows dialog.
+const int k_needs_decrackle = 2;
+
 const double k_orders[] = { 64.0, 128.0, 256.0 };
 
 const slider_panel::row k_rows[] = {
@@ -34,21 +39,27 @@ const slider_panel::row k_rows[] = {
       "misses more of the short clicks on heavily crackled transfers. 64 costs about 0.6x the "
       "CPU of 128 and gives up surprisingly little - the one to pick on a slow machine; 256 "
       "costs about 2.4x.", k_orders },
+
+    { "Hiss cut",        9,  1.0,   9.0, 0, " dB", "off",
+      "How far the smooth hiss between the notes is turned down, from about 1.5 kHz up. For "
+      "records whose hiss stays once the clicks are out: try 4 to 6 dB. The notes "
+      "themselves are left alone, but the faintest ones lose a little with the hiss, and at "
+      "the higher settings what hiss is left may be heard to breathe. Off by default. Needs "
+      "Decrackle on.", NULL, k_needs_decrackle },
 };
 
 const size_t k_count = sizeof(k_rows) / sizeof(k_rows[0]);
 
-// v[2], v[3] and v[4] are the Bypass, Decrackle and Deep top-band cleaning
+// v[2] is Hiss cut; v[3], v[4] and v[5] are the Bypass, Decrackle and Deep top-band cleaning
 // checkboxes, the panel's options (k_options below). Bypass is drawn on the
-// delta checkbox's row, ahead of it. The panel cannot grey a box out, so Deep
-// top-band cleaning stays live with Decrackle off; its hint says it needs it.
-// (The Windows dialog greys it.)
+// delta checkbox's row, ahead of it.
 void to_values(const Params & p, bool bypass, double * v, bool & delta) {
     v[0] = p.sensitivity;
     v[1] = (double)p.order;
-    v[2] = bypass ? 1.0 : 0.0;
-    v[3] = p.decrackle ? 1.0 : 0.0;
-    v[4] = p.deepTop ? 1.0 : 0.0;
+    v[2] = (double)p.hissCut;
+    v[3] = bypass ? 1.0 : 0.0;
+    v[4] = p.decrackle ? 1.0 : 0.0;
+    v[5] = p.deepTop ? 1.0 : 0.0;
     delta = p.delta;
 }
 
@@ -62,10 +73,11 @@ void write(const double * v, bool delta, dsp_preset & out) {
     Params p = Params::defaults();
     p.sensitivity = (float)v[0];
     p.order       = (int)(v[1] + 0.5);
-    p.decrackle   = (v[3] != 0.0);
-    p.deepTop     = (v[4] != 0.0);
+    p.hissCut     = (int)(v[2] + 0.5);
+    p.decrackle   = (v[4] != 0.0);
+    p.deepTop     = (v[5] != 0.0);
     p.delta       = delta;
-    declick_preset::make(p, out, v[2] != 0.0);
+    declick_preset::make(p, out, v[3] != 0.0);
 }
 
 void defaults(double * v, bool & delta) {
@@ -87,7 +99,7 @@ const slider_panel::option k_options[] = {
     { "Deep top-band cleaning: more crackle off above 4.5 kHz",
       "Cleans the band above 4.5 kHz harder, as Declick did up to 1.1.3: more of the fine "
       "crackle goes, and more of the air - cymbals, bright strings, sibilants - with it. "
-      "Off, the default, sounds more open. Needs Decrackle on.", false },
+      "Off, the default, sounds more open. Needs Decrackle on.", false, k_needs_decrackle },
 };
 
 const slider_panel::spec k_spec = {

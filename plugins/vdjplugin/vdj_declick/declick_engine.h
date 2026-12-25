@@ -46,7 +46,7 @@ public:
 
     // -- parameters ----------------------------------------------------------
 
-    // Sensitivity, Model order, Decrackle and Deep top-band cleaning: the controls
+    // Sensitivity, Model order, Decrackle, Deep top-band cleaning and Hiss cut: the controls
     // Params::restrictToControls() keeps. The ids are the ones they had when
     // there were seven sliders - 2..5 were Extent, Max repair, Depth and
     // Passes, 7 Dry/Wet - so positions VirtualDJ saved under them still land
@@ -54,7 +54,7 @@ public:
     // retired ids stay unused so that nothing saved under them lands on
     // another control.
     enum {
-        kSensitivity = 1, kOrder = 6, kDecrackle = 9, kDeepTop = 10
+        kSensitivity = 1, kOrder = 6, kDecrackle = 9, kDeepTop = 10, kHiss = 11
     };
 
     void declareParameters(IVdjPlugin8 & host) {
@@ -64,6 +64,7 @@ public:
         // under. See Params::decrackle and Params::deepTop.
         host.DeclareParameterSwitch(&m_decrackle, kDecrackle, "Decrackle", "Decrackl", true);
         host.DeclareParameterSwitch(&m_deepTop, kDeepTop, "Deep top-band cleaning", "Deep top", false);
+        host.DeclareParameterSlider(&m_hiss, kHiss, "Hiss cut", "Hiss cut", 0.0f);
     }
 
     bool parameterString(int id, char * out, int size) const {
@@ -73,6 +74,10 @@ public:
             case kOrder:       snprintf(out, size, "%d", p.order);                        return true;
             case kDecrackle:   snprintf(out, size, "%s", m_decrackle ? "on" : "off");     return true;
             case kDeepTop:     snprintf(out, size, "%s", m_deepTop ? "on" : "off");       return true;
+            case kHiss:
+                if (p.hissCut > 0) snprintf(out, size, "%d dB", p.hissCut);
+                else snprintf(out, size, "off");
+                return true;
             default: return false;
         }
     }
@@ -81,7 +86,7 @@ public:
     //! ports'.
     declick::Params params() const {
         const float s[declick::Params::kSliderCount] = { m_a, m_f };
-        return declick::Params::fromSliders(s, m_decrackle != 0, m_deepTop != 0);
+        return declick::Params::fromSliders(s, m_decrackle != 0, m_deepTop != 0, m_hiss);
     }
 
     // -- pipeline ------------------------------------------------------------
@@ -107,8 +112,8 @@ public:
         next.compute(p, rate);
 
         // Sensitivity needs the same buffers, so it goes in live and
-        // the audio does not break. Model order resizes the pipeline and
-        // cannot.
+        // the audio does not break. Model order, and turning Hiss cut on or
+        // off, resize the pipeline and cannot.
         if (m_configured && rate == m_rate && next.structurallyEquals(m_cfg)
             && m_chan[0].retune(next) && m_chan[1].retune(next)) {
             m_cfg = next;
@@ -218,6 +223,7 @@ private:
     // the top of each processing call and not again.
     float m_a = kDefA, m_f = kDefF;
     int   m_decrackle = 1, m_deepTop = 0;
+    float m_hiss = 0.0f;   // Hiss cut: 0 off, to 1 = 9 dB, in whole dB
 
     //! Two pairs: the live one, which m_chan points at, and the warm start's.
     //! They change places when the warm start swaps a caught-up pair in.
