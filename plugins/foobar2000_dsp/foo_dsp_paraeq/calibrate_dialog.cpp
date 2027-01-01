@@ -579,10 +579,13 @@ void draw_plot(HWND dlg, const DRAWITEMSTRUCT * di, cal_state * st, HFONT font)
         }
         curve(RGB(30, 90, 200), 2, nullptr, r.responseDb);
     } else {
-        RECT tr = pr;
+        // A line either side of the grid's 0 dB, which would strike one out.
+        const int mid = (pr.top + pr.bottom) / 2;
+        RECT above = { pr.left, mid - 3 - tm.tmHeight, pr.right, mid - 3 };
+        RECT below = { pr.left, mid + 4, pr.right, mid + 4 + tm.tmHeight };
         SetTextColor(dc, grid);
-        DrawTextW(dc, L"The room's response appears here after a few seconds of matched music.", -1, &tr,
-                  DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        DrawTextW(dc, L"The room's response appears here", -1, &above, DT_CENTER | DT_TOP | DT_SINGLELINE | DT_NOPREFIX);
+        DrawTextW(dc, L"after a few seconds of matched music.", -1, &below, DT_CENTER | DT_TOP | DT_SINGLELINE | DT_NOPREFIX);
     }
 
     // Legend.

@@ -409,9 +409,12 @@ const CGFloat kStatusH = 76.0, kResultH = 52.0;
     } else {
         NSDictionary * dim = @{ NSFontAttributeName: font,
                                 NSForegroundColorAttributeName: [NSColor secondaryLabelColor] };
-        NSString * s = @"The room's response appears here after a few seconds of matched music.";
-        const NSSize sz = [s sizeWithAttributes:dim];
-        [s drawAtPoint:NSMakePoint(NSMidX(pr) - sz.width / 2.0, NSMidY(pr) - sz.height / 2.0) withAttributes:dim];
+        // A line either side of the grid's 0 dB, which would strike one out.
+        NSString * above = @"The room's response appears here";
+        NSString * below = @"after a few seconds of matched music.";
+        const NSSize a = [above sizeWithAttributes:dim], b = [below sizeWithAttributes:dim];
+        [above drawAtPoint:NSMakePoint(NSMidX(pr) - a.width / 2.0, NSMidY(pr) - 3.0 - a.height) withAttributes:dim];
+        [below drawAtPoint:NSMakePoint(NSMidX(pr) - b.width / 2.0, NSMidY(pr) + 3.0) withAttributes:dim];
     }
 
     // Legend.
