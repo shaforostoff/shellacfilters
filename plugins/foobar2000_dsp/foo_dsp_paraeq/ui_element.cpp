@@ -147,18 +147,25 @@ public:
     bool editorCanCalibrate() override { return true; }
 
     void editorCalibrate() override {
-        paraeq_calibrate_popup(m_editor.wnd(), &paraeq_element_instance::applyCalibration, this);
+        paraeq_calibrate_popup(core_api::get_main_window(), &paraeq_element_instance::applyCalibration, NULL, false);
     }
 
     //! The suggestion onto the Reverb cut band, everything else left where it
     //! was, and written to the chain at once so it is heard while the window
-    //! is still open. Like any other move, it does not put a disengaged
-    //! equaliser into the chain.
-    static void applyCalibration(void * ctx, double frequency, double q, double gainDb) {
-        paraeq_element_instance * self = (paraeq_element_instance *)ctx;
-        const Params p = paraeq_preset::withReverbCut(self->m_editor.params(), frequency, q, gainDb);
-        self->m_editor.setParams(p);
-        self->editorParamsChanged(p);
+    //! is still open. The window may outlive the panel it was opened from, so
+    //! this goes to the chain, and the panels hear of it from there. Like any
+    //! other move, it does not put a disengaged equaliser into the chain: the
+    //! panels then keep it for when they do.
+    static void applyCalibration(void *, double frequency, double q, double gainDb) {
+        Params live;
+        if (paraeq_preset::core_read(live)) {
+            paraeq_preset::core_write(paraeq_preset::withReverbCut(live, frequency, q, gainDb), false);
+            return;
+        }
+        each([&](paraeq_element_instance & e) {
+            e.m_params = paraeq_preset::withReverbCut(e.m_editor.params(), frequency, q, gainDb);
+            e.m_editor.setParams(e.m_params);
+        });
     }
 
     // -- told from outside ---------------------------------------------------

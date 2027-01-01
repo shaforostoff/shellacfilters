@@ -3583,6 +3583,11 @@ is also used directly — see below.
 4. When a suggestion appears, **Apply to Reverb cut** sets the band's
    frequency, Q and gain; judge the gain by ear.
 
+Opened from the Parametric EQ panel or window, it does not block foobar2000:
+tracks can be changed and the volume set while it measures, and **Apply** goes
+to the DSP chain even if the panel has been closed meanwhile. Opened from the
+configuration dialog in Preferences, it holds up that dialog until closed.
+
 While the window is open the equaliser keeps the last 20 seconds of its own
 output, because foobar2000 runs its DSP chain up to ten seconds ahead of what
 is heard. Every two seconds of microphone signal is looked for in that history,

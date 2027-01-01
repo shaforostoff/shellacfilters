@@ -1,7 +1,9 @@
 /* ========================================
  *  foo_dsp_paraeq - room calibration window
  *
- *  Opened from the configuration dialog's Calibrate button. For as long as it
+ *  Opened from the editor's Calibrate button: modal over the configuration
+ *  dialog, and from the panel a window of its own, so that foobar2000 can be
+ *  used while it measures. For as long as it
  *  is open the equaliser's output tap is open and a worker thread keeps the
  *  last 20 to 30 s of it (foobar2000's buffer plus 8 s, see historyFor()); Start opens the chosen microphone on the same
  *  thread and every two seconds of microphone signal is looked for in that
@@ -32,8 +34,9 @@ const UINT_PTR kTimer = 1;
 
 struct cal_state {
     double                 bufferSec = 0.0;
-    paraeq_calibrate_apply apply;
-    void *                 ctx;
+    paraeq_calibrate_apply apply = nullptr;
+    void *                 ctx = nullptr;
+    bool                   modal = true;    //!< else it owns itself
     std::unique_ptr<Worker> worker;
     std::vector<Device> devices;    //!< what the microphone list holds
     womic_capture::Search search;
@@ -43,6 +46,16 @@ struct cal_state {
     bool running = false;
     std::vector<std::wstring> choices;   //!< what the options list holds
 };
+
+//! The one window there is, modal or not: two would share one tap and each
+//! get half of the output.
+HWND g_open = nullptr;
+
+void close_window(HWND dlg, const cal_state * st)
+{
+    if (st == nullptr || st->modal) EndDialog(dlg, IDCANCEL);
+    else DestroyWindow(dlg);
+}
 
 std::wstring format(const wchar_t * fmt, ...)
 {
@@ -407,6 +420,11 @@ INT_PTR CALLBACK cal_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
     case WM_INITDIALOG:
         st = (cal_state *)lp;
         SetWindowLongPtr(dlg, GWLP_USERDATA, (LONG_PTR)st);
+        g_open = dlg;
+        if (!st->modal) {
+            modeless_dialog_manager::ptr api;
+            if (modeless_dialog_manager::tryGet(api)) api->add(dlg);
+        }
         st->bufferSec = output_buffer_sec();
         st->worker.reset(new Worker(st->bufferSec));
         CheckDlgButton(dlg, IDC_CAL_NOISE, remembered_ignore_noise() ? BST_CHECKED : BST_UNCHECKED);
@@ -519,19 +537,27 @@ INT_PTR CALLBACK cal_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
             }
             break;
         case IDCANCEL:
-            if (HIWORD(wp) == BN_CLICKED) { EndDialog(dlg, IDCANCEL); return TRUE; }
+            if (HIWORD(wp) == BN_CLICKED) { close_window(dlg, st); return TRUE; }
             break;
         }
         break;
 
     case WM_CLOSE:
-        EndDialog(dlg, IDCANCEL);
+        close_window(dlg, st);
         return TRUE;
 
+    // Also when foobar2000 exits with the window open.
     case WM_DESTROY:
         if (st) {
             KillTimer(dlg, kTimer);
             st->worker.reset();     // joins the thread and closes the tap
+            SetWindowLongPtr(dlg, GWLP_USERDATA, 0);
+            g_open = nullptr;
+            if (!st->modal) {
+                modeless_dialog_manager::ptr api;
+                if (modeless_dialog_manager::tryGet(api)) api->remove(dlg);
+                delete st;
+            }
         }
         return FALSE;
     }
@@ -541,17 +567,32 @@ INT_PTR CALLBACK cal_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
 } // anonymous namespace
 
 
-void paraeq_calibrate_popup(HWND parent, paraeq_calibrate_apply apply, void * ctx)
+void paraeq_calibrate_popup(HWND parent, paraeq_calibrate_apply apply, void * ctx, bool modal)
 {
+    if (g_open != nullptr) {
+        SetForegroundWindow(g_open);
+        return;
+    }
+
     // The UI thread normally has COM already; this only makes sure of it for
     // the device list.
     const HRESULT co = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
-    cal_state st;
-    st.apply = apply;
-    st.ctx = ctx;
-    DialogBoxParam(core_api::get_my_instance(), MAKEINTRESOURCE(IDD_PARAEQ_CALIBRATE),
-                   parent, cal_proc, (LPARAM)&st);
+    std::unique_ptr<cal_state> st(new cal_state);
+    st->apply = apply;
+    st->ctx = ctx;
+    st->modal = modal;
+    if (modal) {
+        DialogBoxParam(core_api::get_my_instance(), MAKEINTRESOURCE(IDD_PARAEQ_CALIBRATE),
+                       parent, cal_proc, (LPARAM)st.get());
+    } else {
+        const HWND wnd = CreateDialogParam(core_api::get_my_instance(), MAKEINTRESOURCE(IDD_PARAEQ_CALIBRATE),
+                                           parent, cal_proc, (LPARAM)st.get());
+        if (wnd != nullptr) {
+            st.release();       // WM_DESTROY deletes it
+            ShowWindow(wnd, SW_SHOW);
+        }
+    }
 
     if (SUCCEEDED(co)) CoUninitialize();
 }

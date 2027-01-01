@@ -126,7 +126,7 @@ INT_PTR CALLBACK dialog_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
             break;
         case IDC_CALIBRATE:
             if (HIWORD(wp) == BN_CLICKED && st->editor) {
-                paraeq_calibrate_popup(dlg, apply_calibration, st);
+                paraeq_calibrate_popup(dlg, apply_calibration, st, true);
                 SetFocus(st->editor->wnd());
                 return TRUE;
             }

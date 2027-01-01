@@ -1398,9 +1398,9 @@ void Editor::onMouseDown(POINT pt, bool doubleClick)
             refreshEngaged();
             return;
         case kBtnCalibrate:
-            // A modal window; what it applies comes back through setParams().
-            // The hover highlight is dropped first, since the pointer will
-            // have left the button by the time the window closes.
+            // What it applies comes back through setParams(). The hover
+            // highlight is dropped first: the window may be modal, and the
+            // pointer has left the button by the time it closes.
             flushPush();
             m_footHot = -1;
             InvalidateRect(m_wnd, NULL, FALSE);
