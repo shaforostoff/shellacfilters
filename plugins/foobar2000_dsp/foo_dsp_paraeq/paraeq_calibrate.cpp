@@ -361,6 +361,7 @@ Analyzer::Analyzer(double historySec)
     m_sxx.assign(kBins, 0.0);
     m_syy.assign(kBins, 0.0);
     m_mic.reserve(kBlock * 2);
+    m_evidence.assign(m_hist.size() / kEvidenceBin + 1, 0.0);
 }
 
 void Analyzer::resetMeasurement()
@@ -372,6 +373,8 @@ void Analyzer::resetMeasurement()
     m_mic.clear();
     m_micPeak = 0.0f;
     m_votes.clear();
+    std::fill(m_evidence.begin(), m_evidence.end(), 0.0);
+    m_evidenceBlocks = 0;
     m_micRs.reset(0.0);
 }
 
@@ -418,6 +421,51 @@ bool Analyzer::feedMic(const float * mono, size_t n, double rate)
         any = true;
     }
     return any;
+}
+
+//! Adds this block's correlation, in m_re, to the evidence, and returns the
+//! delay it points at, in samples, or -1 while it points at none.
+long Analyzer::evidenceLag(size_t dLo, size_t dHi, double rms)
+{
+    for (double & v : m_evidence) v *= kEvidenceKeep;
+    ++m_evidenceBlocks;
+
+    const size_t zero = m_hist.size() - kBlock;     // the position of no delay
+    const double scale = 1.0 / (rms * rms);
+    const size_t b0 = (zero - dHi) / kEvidenceBin, b1 = (zero - dLo) / kEvidenceBin;
+    for (size_t b = b0; b <= b1; ++b) {
+        double most = 0.0;
+        for (size_t lag = b * kEvidenceBin; lag < (b + 1) * kEvidenceBin; ++lag) {
+            if (lag > zero || zero - lag < dLo || zero - lag > dHi) continue;
+            const double v = m_re[zero - lag];
+            most = std::max(most, v * v);
+        }
+        m_evidence[b] += std::min(most * scale, kEvidenceCap);
+    }
+    if (m_evidenceBlocks < kMinEvidenceBlocks || b1 < b0 + 100) return -1;
+
+    // Three bins together: the walk crosses from one to the next.
+    std::vector<double> & sum = m_evidenceSum;
+    sum.assign(m_evidence.size(), 0.0);
+    size_t best = b0 + 1;
+    for (size_t b = b0 + 1; b < b1; ++b) {
+        sum[b] = m_evidence[b - 1] + m_evidence[b] + m_evidence[b + 1];
+        if (sum[b] > sum[best]) best = b;
+    }
+    const size_t guard = (size_t)(kTrackSec * kRate) / kEvidenceBin;
+    double s = 0.0, ss = 0.0;
+    size_t cnt = 0;
+    for (size_t b = b0 + 1; b < b1; ++b) {
+        if (b + guard >= best && b <= best + guard) continue;
+        s += sum[b];
+        ss += sum[b] * sum[b];
+        ++cnt;
+    }
+    if (cnt < 50) return -1;
+    const double mean = s / (double)cnt;
+    const double dev = sqrt(std::max(0.0, ss / (double)cnt - mean * mean));
+    if (!(sum[best] - mean > kMinEvidence * dev)) return -1;
+    return (long)(best * kEvidenceBin + kEvidenceBin / 2);
 }
 
 void Analyzer::analyseBlock()
@@ -529,6 +577,17 @@ void Analyzer::analyseBlock()
         long sum = 0;
         for (long w : m_votes) if (labs(w - v) <= win) { ++c; sum += w; }
         if (c > most) { most = c; agreed = sum / c; }
+    }
+    // What all the blocks add up to goes before the votes once it is clear. It
+    // hears the blocks too weak to vote, and it lets go of a delay that has
+    // moved, where the old one's votes outnumber the new one's for half a
+    // minute.
+    const long evidence = evidenceLag(dLo, dHi, rms);
+    if (evidence >= 0) {
+        agreed = evidence;
+        int c = 0;
+        for (long v : m_votes) if (labs(v - agreed) <= win) ++c;
+        most = std::max(c, kMinVotes);
     }
     r.agreeing = most;
     r.lockedLagSec = most >= kMinVotes ? (double)agreed / kRate : -1.0;

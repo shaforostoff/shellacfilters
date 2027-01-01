@@ -138,6 +138,14 @@ struct Room {
     bool   second = false;
     double freq2 = 700.0, q2 = 4.0, gainDb2 = 7.0;
     double switchSec = 0.0;
+
+    //! A crowd talking all through it, this loud against the music.
+    bool   crowd = false;
+    double crowdDb = 0.0;
+    //! The delay grows by this at jumpSec of the walk.
+    double jumpSec = 0.0, jumpBy = 1.9;
+    //! The microphone hears other music altogether.
+    bool   otherMusic = false;
 };
 
 static std::vector<float> roomResponse(const std::vector<float> & x, double fs, const Room & room)
@@ -202,11 +210,33 @@ static std::vector<float> toMicClock(const std::vector<float> & x, double fs, do
     return out;
 }
 
-static Result run(const Room & room, double sec, uint64_t seed, double * msPerBlock)
+static double rmsOf(const std::vector<float> & x)
+{
+    double e = 0.0;
+    for (float v : x) e += (double)v * v;
+    return sqrt(e / (double)x.size());
+}
+
+//! `lateMatched`, if given, counts the matches after room.jumpSec at the new delay.
+static Result run(const Room & room, double sec, uint64_t seed, double * msPerBlock, int * lateMatched = nullptr)
 {
     const double fs = 44100.0;
     const std::vector<float> music = makeMusic(fs, sec + room.lagSec + 1.0, seed);
-    std::vector<float> heard = roomResponse(music, fs, room);
+    std::vector<float> heard = roomResponse(room.otherMusic ? makeMusic(fs, sec + room.lagSec + 1.0, seed + 5000)
+                                                            : music, fs, room);
+    if (room.jumpSec > 0.0) {
+        const size_t at = (size_t)(room.jumpSec * fs), by = (size_t)(room.jumpBy * fs);
+        for (size_t i = heard.size(); i-- > at + by;) heard[i] = heard[i - by];
+    }
+    if (room.crowd) {
+        std::vector<float> crowd(heard.size(), 0.0f);
+        for (uint64_t k = 0; k < 3; ++k) {
+            const std::vector<float> one = makeMusic(fs, sec + room.lagSec + 1.0, seed + 2000 + k * 77);
+            for (size_t i = 0; i < crowd.size(); ++i) crowd[i] += one[i];
+        }
+        const double g = rmsOf(heard) / rmsOf(crowd) * pow(10.0, room.crowdDb / 20.0);
+        for (size_t i = 0; i < heard.size(); ++i) heard[i] += (float)(g * crowd[i]);
+    }
     const std::vector<float> talk = makeMusic(fs, sec + 1.0, seed + 1000);
     for (size_t i = (size_t)(room.talkFrom * fs); i < (size_t)(room.talkTo * fs) && i < heard.size(); ++i)
         heard[i] = talk[i];
@@ -220,7 +250,8 @@ static Result run(const Room & room, double sec, uint64_t seed, double * msPerBl
     const double step = 0.01;
     size_t outPos = 0, micPos = 0;
     double spent = 0.0;
-    int blocks = 0;
+    int blocks = 0, matched = 0;
+    if (lateMatched) *lateMatched = 0;
     for (double t = 0.0; t < sec; t += step) {
         const size_t outEnd = std::min(music.size(), (size_t)((t + room.lagSec) * fs));
         if (outEnd > outPos) { an.feedOutput(music.data() + outPos, outEnd - outPos, fs); outPos = outEnd; }
@@ -230,6 +261,10 @@ static Result run(const Room & room, double sec, uint64_t seed, double * msPerBl
             if (an.feedMic(mic.data() + micPos, micEnd - micPos, room.micRate)) {
                 spent += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
                 ++blocks;
+                const Result & r = an.result();
+                if (lateMatched && r.matched > matched && t > room.jumpSec
+                    && fabs(r.lagSec - room.lagSec - room.jumpBy) < 0.1) ++*lateMatched;
+                matched = r.matched;
             }
             micPos = micEnd;
         }
@@ -565,6 +600,33 @@ int main()
         print("no resonance, 16 kHz mic", r, ms);
         ckTrue("matched", r.matched >= r.blocks - 6);
         ckTrue("nothing above 2 dB", r.peaks == 0 || r.peak[0].heightDb < 2.0);
+    }
+
+    {
+        // The delay moves mid-walk, in a crowd half as loud as the music: the
+        // old delay's votes must not hold on to it.
+        Room room;
+        room.resonance = true;
+        room.crowd = true; room.crowdDb = -6.0;
+        room.talkFrom = room.talkTo = 0.0;
+        room.jumpSec = 40.0;
+        int late = 0;
+        const Result r = run(room, 80.0, 8, &ms, &late);
+        print("crowd, the delay moves at 40 s", r, ms);
+        printf("    %d matched at the new delay\n", late);
+        ckTrue("the new delay followed within 20 s", late >= 9);
+        ckTrue("locked to it", fabs(r.lockedLagSec - 9.2) < 0.1);
+        ckTrue("frequency within 6%", r.options > 0 && fabs(r.option[0].frequency / 320.0 - 1.0) < 0.06);
+    }
+    {
+        // Another room's music: nothing adds up, however long it goes on.
+        Room room;
+        room.resonance = true;
+        room.otherMusic = true;
+        const Result r = run(room, sec, 9, &ms);
+        print("other music", r, ms);
+        ckTrue("no block matched", r.matched == 0);
+        ckTrue("never aligned", r.lockedLagSec < 0.0);
     }
 
     printf(sFail ? "\n%d FAILED\n" : "\nall passed\n", sFail);

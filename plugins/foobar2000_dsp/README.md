@@ -3588,7 +3588,9 @@ output, because foobar2000 runs its DSP chain up to ten seconds ahead of what
 is heard. Every two seconds of microphone signal is looked for in that history,
 so the delay through the output buffer, the device and a phone's network does
 not have to be known, and blocks that are not found — talking, a pause, a
-network hiccup — are dropped. The blocks that are found give the room's power
+network hiccup — are dropped. In a loud room a single block may not show its
+delay clearly, so what the last ten or so show is added up, which also follows a
+delay that changes partway. The blocks that are found give the room's power
 response, microphone over output, averaged over the walk. Only its shape is
 used, since neither a phone microphone nor the loudspeakers are flat: a broad
 trend is taken out and the largest bump left between 200 Hz and 3 kHz is the

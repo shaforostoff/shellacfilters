@@ -132,10 +132,23 @@ const double kMinConfidence = 15.0;
 //! many seconds of lags, so they do not agree; and over a window of a
 //! thousand lags, chance seldom reaches 5.
 const double kVoteConfidence  = 7.0;
-const double kTrackConfidence = 6.0;
+const double kTrackConfidence = 6.0;    //!< lower lets in blocks that are mostly crowd, and they hide the bump
 const double kTrackSec        = 0.06;   //!< walking about, and clocks drifting
 const int    kMinVotes        = 3;
 const int    kMaxVotes        = 32;     //!< the latest; a seek or a new buffer moves the delay
+
+//! In a loud room most blocks never reach even a vote: a crowd as loud as the
+//! music leaves the right delay a little above chance, block after block, and
+//! chance somewhere else each time. So the blocks' correlations are also added
+//! up, squared, in bins of kEvidenceBin samples, each keeping its highest. The
+//! sum forgets with kEvidenceKeep a block, which is about the last ten, so that
+//! a delay that has moved is let go of. Three bins together have to stand
+//! kMinEvidence deviations over the rest, over kMinEvidenceBlocks or more.
+const int    kEvidenceBin       = 32;     //!< 4 ms: a step or two of the walk
+const double kEvidenceKeep      = 0.9;
+const double kEvidenceCap       = 64.0;   //!< of one block: eight times its RMS, so none decides alone
+const double kMinEvidence       = 12.0;
+const int    kMinEvidenceBlocks = 4;
 
 //! A microphone block quieter than this is not searched at all: it is a
 //! stalled or muted input, not a room.
@@ -266,6 +279,7 @@ public:
 
 private:
     void analyseBlock();
+    long evidenceLag(size_t dLo, size_t dHi, double rms);
     void updateResponse();
 
     Resampler m_outRs, m_micRs;
@@ -279,6 +293,10 @@ private:
     std::vector<float> m_mic;    //!< the block being collected
     float m_micPeak = 0.0f;
     std::vector<long> m_votes;   //!< delays, in samples, of blocks that voted
+
+    std::vector<double> m_evidence;     //!< by delay, kEvidenceBin samples each
+    int m_evidenceBlocks = 0;
+    std::vector<double> m_evidenceSum;  //!< scratch
 
     Fft m_corrFft, m_frameFft;
     std::vector<double> m_re, m_im;
