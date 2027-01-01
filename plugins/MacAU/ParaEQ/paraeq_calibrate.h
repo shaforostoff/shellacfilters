@@ -182,9 +182,9 @@ const double kAmbiguousRatio = 0.75;
 //! bump further than this from the whole walk's, in octaves.
 const double kAgreeOctaves = 1.0 / 6.0;
 
-//! Streaming windowed-sinc resampler from any rate to kRate. Not polyphase:
-//! the kernel is evaluated from a table at each output point, which costs a
-//! little more and handles any ratio, 44.1 to 8 or a phone's 47 998.6 to 8.
+//! Streaming windowed-sinc resampler from any rate to kRate. An output point
+//! between two of the table's phases is read off the line between them, so any
+//! ratio will do, 44.1 to 8 or a phone's 47 998.6 to 8.
 class Resampler {
 public:
     void   reset(double inRate);
@@ -197,23 +197,24 @@ public:
 private:
     double m_in   = 0.0;
     double m_step = 1.0;    //!< input samples per output sample
-    double m_scale = 1.0;   //!< kernel units per input sample, 2 * cutoff
-    double m_half = 0.0;    //!< kernel half-width in input samples
+    int    m_side = 0;      //!< input samples either side of an output point
+    int    m_phases = 0;    //!< output points the table has between two of them
     double m_pos  = 0.0;    //!< next output, in m_buf's coordinates
     std::vector<float> m_buf;
-    std::vector<float> m_table;
+    std::vector<float> m_table;     //!< 2 * m_side taps a phase, m_phases + 1 of them
 };
 
-//! Radix-2 complex FFT, unscaled in both directions.
+//! Radix-2 complex FFT, unscaled in both directions, of any power of two from
+//! 4 to what init() was given. Single precision: the microphone is the limit.
 class Fft {
 public:
     void   init(unsigned order);
-    size_t size() const { return m_cos.size() * 2; }
-    void   run(double * re, double * im, bool inverse) const;
+    void   run(float * re, float * im, size_t n, bool inverse) const;
 
 private:
-    std::vector<double>   m_cos, m_sin;
-    std::vector<uint32_t> m_rev;
+    void   pass(float * re, float * im, size_t n) const;
+
+    std::vector<float> m_cos, m_sin;    //!< the turns of a pass of 2h points, from h on
 };
 
 //! One bump in the response, as Reverb cut settings.
@@ -288,6 +289,14 @@ struct Result {
     }
 };
 
+//! What is kept of a matched block, 38 KB: its two normalised spectra, kBins
+//! each, so the two halves of the walk can be measured apart, and its band
+//! powers frame by frame, for fitRoom(). Each block holds its own, so a long
+//! walk never moves what it has.
+struct Block {
+    std::vector<float> spectra, frames;
+};
+
 class Analyzer {
 public:
     //! `historySec`: how much output to keep, see historyFor().
@@ -331,7 +340,7 @@ private:
     void analyseBlock();
     long evidenceLag(size_t dLo, size_t dHi, double rms);
     void updateResponse();
-    void keepFrames(size_t best);
+    void keepFrames(size_t best, std::vector<float> & frames);
 
     Resampler m_outRs, m_micRs;
     std::vector<float> m_scratch;
@@ -349,19 +358,14 @@ private:
     int m_evidenceBlocks = 0;
     std::vector<double> m_evidenceSum;  //!< scratch
 
-    Fft m_corrFft, m_frameFft, m_modelFft;
-    std::vector<double> m_re, m_im;
-    std::vector<double> m_window;
+    Fft m_fft;
+    std::vector<float> m_re, m_im;
+    std::vector<float> m_window;
 
     std::vector<double> m_sxx, m_syy;   //!< kBins, summed over matched blocks
 
-    //! Each matched block's two normalised spectra, kBins each, in order, so
-    //! the two halves of the walk can be measured apart. 16 KB a block.
-    std::vector<float> m_blockSpectra;
-
-    //! Each matched block's band powers frame by frame, for fitRoom().
+    std::vector<Block> m_blocks;        //!< the matched ones, in order
     bool m_separate = false;
-    std::vector<float> m_blockFrames;
 
     Result m_result;
 };

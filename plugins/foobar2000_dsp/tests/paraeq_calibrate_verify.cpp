@@ -458,18 +458,31 @@ int main()
         ckTrue("resampler stops above Nyquist", db < -60.0);
     }
 
-    // FFT round trip.
+    // FFT: there and back, and a turning phasor in its own bin and no other,
+    // at the size set up and at a smaller one.
     {
         Fft fft;
-        fft.init(10);
-        std::vector<double> re(1024), im(1024), r0(1024);
-        Rng rng(3);
-        for (size_t i = 0; i < 1024; ++i) { re[i] = r0[i] = rng.sym(); im[i] = 0.0; }
-        fft.run(re.data(), im.data(), false);
-        fft.run(re.data(), im.data(), true);
-        double err = 0.0;
-        for (size_t i = 0; i < 1024; ++i) err = std::max(err, fabs(re[i] / 1024.0 - r0[i]));
-        ckTrue("fft round trip", err < 1e-12);
+        fft.init(11);
+        for (size_t n = 2048; n >= 1024; n /= 2) {
+            std::vector<float> re(n), im(n), r0(n);
+            Rng rng(3);
+            for (size_t i = 0; i < n; ++i) { re[i] = r0[i] = (float)rng.sym(); im[i] = 0.0f; }
+            fft.run(re.data(), im.data(), n, false);
+            fft.run(re.data(), im.data(), n, true);
+            double err = 0.0;
+            for (size_t i = 0; i < n; ++i) err = std::max(err, fabs((double)re[i] / (double)n - r0[i]));
+            ckTrue("fft round trip", err < 1e-6);
+
+            for (size_t i = 0; i < n; ++i) {
+                re[i] = (float)cos(2.0 * kPi * 37.0 * (double)i / (double)n);
+                im[i] = (float)sin(2.0 * kPi * 37.0 * (double)i / (double)n);
+            }
+            fft.run(re.data(), im.data(), n, false);
+            err = 0.0;
+            for (size_t i = 0; i < n; ++i)
+                err = std::max(err, hypot(re[i] / (double)n - (i == 37 ? 1.0 : 0.0), im[i] / (double)n));
+            ckTrue("fft puts a tone in its bin", err < 1e-6);
+        }
     }
 
     const double sec = 90.0;

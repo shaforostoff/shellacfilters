@@ -60,6 +60,7 @@ double toDb(double power) { return 10.0 * log10(power + 1e-30); }
 
 const int kFitSpan    = 2 * kGridPerOctave;   //!< fit window, either side
 const int kFitShift   = kGridPerOctave / 4;   //!< centre search, either side
+const int kCentres    = 2 * kFitShift + 1;
 const int kSmoothSpan = kGridPerOctave / 6;   //!< the measurement's smoothing
 //! Q 0.7 to 8 in sixths of an octave. Not down to the band's 0.5: a bell two
 //! and a half octaves wide inside a four-octave window is indistinguishable
@@ -81,15 +82,24 @@ double fitQ(int i) { return kFitQMin * pow(2.0, i / 6.0); }
 
 //! The largest grid offset bellShape is asked for: the wide fit's window and
 //! centre search, plus the smoothing either side.
-const int kShapeReach = kFitSpan + kFitShift + kSmoothSpan;
+const int kShapeSpan  = kFitSpan + kFitShift;
+const int kShapeReach = kShapeSpan + kSmoothSpan;
 
-//! Tables for bellShape, the same for every call. pow, cos and log10 are slow
-//! in a 32-bit build, where the C runtime does them without the x64 one's
-//! SSE2 code, and the shapes were a block's main cost there.
+struct ShapeTables;
+void bellShape(const ShapeTables & t, double q, double gainDb, std::vector<double> & out);
+
+//! The gain the first pass of every fit assumes.
+const double kFirstGain = 6.0;
+
+//! Tables for bellShape, the same for every call, and its shapes at kFirstGain.
+//! pow, cos and log10 are slow in a 32-bit build, where the C runtime does them
+//! without the x64 one's SSE2 code, and the shapes were a block's main cost
+//! there.
 struct ShapeTables {
     double w2[2 * kShapeReach + 1];          //!< (2^(i/grid))^2, i from -reach
     double smooth[2 * kSmoothSpan + 1];      //!< Hann weight times bin density
     double smoothSum = 0.0;
+    std::vector<double> first[kFitQSteps + 1];   //!< by Q index, offsets [-kShapeSpan, kShapeSpan]
     ShapeTables()
     {
         for (int i = -kShapeReach; i <= kShapeReach; ++i) {
@@ -101,6 +111,7 @@ struct ShapeTables {
             smooth[k + kSmoothSpan] = w;
             smoothSum += w;
         }
+        for (int i = 0; i <= kFitQSteps; ++i) bellShape(*this, fitQ(i), kFirstGain, first[i]);
     }
 };
 const ShapeTables & shapeTables()
@@ -109,25 +120,25 @@ const ShapeTables & shapeTables()
     return t;
 }
 
-//! Smoothed bell shape over grid offsets [-D, D], divided by its gain so
+//! Smoothed bell shape over grid offsets [-kShapeSpan, kShapeSpan], divided by its gain so
 //! that the fit's coefficient is the gain in dB. The bell is the analog
 //! peaking EQ, whose power gain at w = f / fc is
 //! (d + (wA/q)^2) / (d + (w/(Aq))^2) with d = (1 - w^2)^2 and A = 10^(dB/40).
-void bellShape(double q, double gainDb, int D, std::vector<double> & out)
+void bellShape(const ShapeTables & t, double q, double gainDb, std::vector<double> & out)
 {
-    const ShapeTables & t = shapeTables();
     const double A = pow(10.0, gainDb / 40.0);
     const double up = (A / q) * (A / q), down = 1.0 / ((A * q) * (A * q));
-    out.resize((size_t)(2 * D + 1));
-    for (int d = -D; d <= D; ++d) {
-        const double * w2 = t.w2 + kShapeReach + d - kSmoothSpan;
+    double bell[2 * kShapeReach + 1];       // before smoothing, from offset -kShapeReach
+    for (int i = 0; i <= 2 * kShapeReach; ++i) {
+        const double x = t.w2[i];
+        const double dd = (1.0 - x) * (1.0 - x);
+        bell[i] = (dd + x * up) / (dd + x * down);
+    }
+    out.resize((size_t)(2 * kShapeSpan + 1));
+    for (int i = 0; i <= 2 * kShapeSpan; ++i) {
         double s = 0.0;
-        for (int k = 0; k <= 2 * kSmoothSpan; ++k) {
-            const double x = w2[k];
-            const double dd = (1.0 - x) * (1.0 - x);
-            s += t.smooth[k] * ((dd + x * up) / (dd + x * down));
-        }
-        out[(size_t)(d + D)] = 10.0 * log10(s / t.smoothSum) / gainDb;
+        for (int k = 0; k <= 2 * kSmoothSpan; ++k) s += t.smooth[k] * bell[i + k];
+        out[(size_t)i] = 10.0 * log10(s / t.smoothSum) / gainDb;
     }
 }
 
@@ -170,7 +181,9 @@ bool fitBell(const std::vector<double> & resp, int jc, int cLo, int cHi, BellFit
 {
     const int n = (int)resp.size();
     const int lo = std::max(0, jc - span), hi = std::min(n - 1, jc + span);
-    const int D = span + kFitShift;
+    const int c0 = std::max(cLo, jc - kFitShift), c1 = std::min(cHi, jc + kFitShift);
+    const int cn = std::max(0, c1 - c0 + 1);
+    const ShapeTables & tables = shapeTables();
     std::vector<double> shape;
     best = BellFit();
 
@@ -179,8 +192,9 @@ bool fitBell(const std::vector<double> & resp, int jc, int cLo, int cHi, BellFit
     // The quadratic's part of the normal equations is the same for every
     // centre and Q; only the row and column of the bell change.
     double poly[3][5] = {};
+    double us[2 * kFitSpan + 1];            // j's offset from jc in octaves, by j - lo
     for (int j = lo; j <= hi; ++j) {
-        const double u = (double)(j - jc) / kGridPerOctave;
+        const double u = us[j - lo] = (double)(j - jc) / kGridPerOctave;
         const double x[3] = { 1.0, u, u * u };
         for (int p = 0; p < 3; ++p) {
             for (int k = 0; k < 3; ++k) poly[p][k] += x[p] * x[k];
@@ -188,51 +202,60 @@ bool fitBell(const std::vector<double> & resp, int jc, int cLo, int cHi, BellFit
         }
     }
 
-    double g0 = 6.0;
+    double g0 = kFirstGain;
     int qLo = qMin, qHi = qMax;
     for (int pass = 0; pass < 2; ++pass) {
         BellFit found;
         for (int qi = qLo; qi <= qHi; ++qi) {
             const double q = fitQ(qi);
-            bellShape(q, g0, D, shape);
-            for (int c = std::max(cLo, jc - kFitShift); c <= std::min(cHi, jc + kFitShift); ++c) {
-                double s0 = 0.0, s1 = 0.0, s2 = 0.0, ss = 0.0, sr = 0.0;
-                for (int j = lo; j <= hi; ++j) {
-                    const double u = (double)(j - jc) / kGridPerOctave;
-                    const double s = shape[(size_t)(j - c + D)];
-                    s0 += s;
-                    s1 += u * s;
-                    s2 += u * u * s;
-                    ss += s * s;
-                    sr += s * resp[(size_t)j];
+            if (pass > 0) bellShape(tables, q, g0, shape);
+            const double * sh = (pass > 0 ? shape : tables.first[qi]).data() + kShapeSpan;
+
+            // The bell's row for every centre at once, the highest first: that
+            // way round the centres' shapes lie next to each other, and the
+            // loop over them is one the compiler vectorises.
+            double s0[kCentres] = {}, s1[kCentres] = {}, s2[kCentres] = {}, ss[kCentres] = {}, sr[kCentres] = {};
+            for (int j = lo; j <= hi; ++j) {
+                const double u = us[j - lo], uu = u * u, v = resp[(size_t)j];
+                const double * at = sh + j - c1;
+                for (int i = 0; i < cn; ++i) {
+                    const double x = at[i];
+                    s0[i] += x;
+                    s1[i] += u * x;
+                    s2[i] += uu * x;
+                    ss[i] += x * x;
+                    sr[i] += x * v;
                 }
+            }
+            for (int c = c0; c <= c1; ++c) {
+                const int i = c1 - c;
                 double a[4][5];
                 for (int p = 0; p < 3; ++p) {
                     for (int k = 0; k < 3; ++k) a[p][k] = poly[p][k];
                     a[p][4] = poly[p][4];
                 }
-                a[0][3] = a[3][0] = s0;
-                a[1][3] = a[3][1] = s1;
-                a[2][3] = a[3][2] = s2;
-                a[3][3] = ss;
-                a[3][4] = sr;
+                a[0][3] = a[3][0] = s0[i];
+                a[1][3] = a[3][1] = s1[i];
+                a[2][3] = a[3][2] = s2[i];
+                a[3][3] = ss[i];
+                a[3][4] = sr[i];
                 if (!solve4(a)) continue;
                 if (span == kFitSpan && a[2][4] > 0.0) {
                     // A bowl: again with a straight line.
                     const double line[4][5] = {
-                        { poly[0][0], poly[0][1], 0.0, s0, poly[0][4] },
-                        { poly[1][0], poly[1][1], 0.0, s1, poly[1][4] },
+                        { poly[0][0], poly[0][1], 0.0, s0[i], poly[0][4] },
+                        { poly[1][0], poly[1][1], 0.0, s1[i], poly[1][4] },
                         { 0.0, 0.0, 1.0, 0.0, 0.0 },
-                        { s0, s1, 0.0, ss, sr } };
+                        { s0[i], s1[i], 0.0, ss[i], sr[i] } };
                     memcpy(a, line, sizeof a);
                     if (!solve4(a)) continue;
                 }
                 const double g = a[3][4];
                 if (!(g > 0.0)) continue;
                 double sse = 0.0;
-                for (int j = lo; j <= hi; ++j) {
-                    const double u = (double)(j - jc) / kGridPerOctave;
-                    const double m = a[0][4] + a[1][4] * u + a[2][4] * u * u + g * shape[(size_t)(j - c + D)];
+                for (int j = lo; j <= hi && sse < found.sse; ++j) {
+                    const double u = us[j - lo];
+                    const double m = a[0][4] + a[1][4] * u + a[2][4] * u * u + g * sh[j - c];
                     sse += (resp[(size_t)j] - m) * (resp[(size_t)j] - m);
                 }
                 if (sse < found.sse) { found.centre = c; found.q = q; found.gainDb = g; found.sse = sse; }
@@ -332,15 +355,15 @@ struct RoomFit {
     }
 };
 
-void fitRoom(const std::vector<float> & frames, RoomFit & fit)
+void fitRoom(const std::vector<Block> & blocks, RoomFit & fit)
 {
     const size_t bands = (size_t)kModelBands, per = (size_t)kModelFrames;
-    fit.blocks = frames.size() / kModelBlock;
+    fit.blocks = blocks.size();
     fit.sums.assign(fit.blocks * bands, RoomFit::Sums());
     for (size_t band = 0; band < bands; ++band) {
         double meanX = 0.0, meanY = 0.0;
         for (size_t b = 0; b < fit.blocks; ++b) {
-            const float * x = frames.data() + b * kModelBlock + band * 2 * per;
+            const float * x = blocks[b].frames.data() + band * 2 * per;
             for (size_t t = 0; t < per; ++t) { meanX += x[t]; meanY += x[per + t]; }
         }
         meanX /= (double)(fit.blocks * per);
@@ -351,7 +374,7 @@ void fitRoom(const std::vector<float> & frames, RoomFit & fit)
         for (int pass = 0; pass < 5; ++pass) {
             RoomFit::Sums all = {};
             for (size_t b = 0; b < fit.blocks; ++b) {
-                const float * x = frames.data() + b * kModelBlock + band * 2 * per;
+                const float * x = blocks[b].frames.data() + band * 2 * per;
                 RoomFit::Sums s = {};
                 for (size_t t = 0; t < per; ++t) {
                     const double fitted = 1e-4 * meanY + a * x[t] + n;
@@ -384,21 +407,29 @@ void Resampler::reset(double inRate)
     if (!(inRate > 0.0)) return;
 
     m_step = inRate / kRate;
-    // Cutoff in cycles per input sample: 0.45 of the output rate when
+    // Twice the cutoff in cycles per input sample: 0.45 of the output rate when
     // decimating, 0.45 of the input rate otherwise.
-    const double fc = 0.45 * std::min(1.0, kRate / inRate);
-    m_scale = 2.0 * fc;
-    m_half  = kZeroCrossings / m_scale;
+    const double scale = 0.9 * std::min(1.0, kRate / inRate);
+    // An even number of samples either side, so that the taps come in fours.
+    m_side = 2 * (int)ceil(0.5 * kZeroCrossings / scale);
+    m_phases = (int)ceil(scale * kTablePerCrossing);
 
-    const int n = kZeroCrossings * kTablePerCrossing;
-    m_table.assign((size_t)n + 2, 0.0f);
-    for (int i = 0; i <= n; ++i) {
-        const double u = (double)i / kTablePerCrossing;
-        const double v = u / kZeroCrossings;
-        const double sinc = (i == 0) ? 1.0 : sin(kPi * u) / (kPi * u);
-        const double win  = 0.42 + 0.5 * cos(kPi * v) + 0.08 * cos(2.0 * kPi * v);
-        m_table[(size_t)i] = (float)(sinc * win);
+    const int taps = 2 * m_side;
+    m_table.assign((size_t)(m_phases + 1) * (size_t)taps, 0.0f);
+    for (int p = 0; p <= m_phases; ++p) {
+        for (int i = 0; i < taps; ++i) {
+            const double u = fabs((double)(i - m_side + 1) - (double)p / m_phases) * scale;
+            const double v = u / kZeroCrossings;
+            if (v >= 1.0) continue;
+            const double sinc = u < 1e-9 ? 1.0 : sin(kPi * u) / (kPi * u);
+            const double win  = 0.42 + 0.5 * cos(kPi * v) + 0.08 * cos(2.0 * kPi * v);
+            m_table[(size_t)p * (size_t)taps + (size_t)i] = (float)(scale * sinc * win);
+        }
     }
+
+    // Silence before the first sample.
+    m_buf.assign((size_t)m_side - 1, 0.0f);
+    m_pos = (double)(m_side - 1);
 }
 
 void Resampler::process(const float * in, size_t n, std::vector<float> & out)
@@ -406,28 +437,30 @@ void Resampler::process(const float * in, size_t n, std::vector<float> & out)
     if (!(m_in > 0.0) || n == 0) return;
     m_buf.insert(m_buf.end(), in, in + n);
 
-    const double tableScale = m_scale * kTablePerCrossing;
-    const size_t tableLast = m_table.size() - 1;
+    const int taps = 2 * m_side;
     for (;;) {
-        const double c = m_pos;
-        const long hi = (long)floor(c + m_half);
-        if (hi >= (long)m_buf.size()) break;
-        long lo = (long)ceil(c - m_half);
-        if (lo < 0) lo = 0;     // zeros before the first sample
+        const int at = (int)m_pos;
+        if ((size_t)(at + m_side) >= m_buf.size()) break;
+        const double phase = (m_pos - at) * m_phases;
+        const int p = (int)phase;
+        const float f = (float)(phase - p);
 
-        double acc = 0.0;
-        for (long i = lo; i <= hi; ++i) {
-            const double u = fabs(c - (double)i) * tableScale;
-            const size_t k = (size_t)u;
-            if (k >= tableLast) continue;
-            const double f = u - (double)k;
-            acc += (double)m_buf[(size_t)i] * (m_table[k] + f * (m_table[k + 1] - m_table[k]));
+        // The output from the phase below and from the one above.
+        const float * x = m_buf.data() + at - m_side + 1;
+        const float * lo = m_table.data() + (size_t)p * (size_t)taps, * hi = lo + taps;
+        float a0 = 0.0f, a1 = 0.0f, a2 = 0.0f, a3 = 0.0f, b0 = 0.0f, b1 = 0.0f, b2 = 0.0f, b3 = 0.0f;
+        for (int i = 0; i < taps; i += 4) {
+            a0 += x[i] * lo[i];          b0 += x[i] * hi[i];
+            a1 += x[i + 1] * lo[i + 1];  b1 += x[i + 1] * hi[i + 1];
+            a2 += x[i + 2] * lo[i + 2];  b2 += x[i + 2] * hi[i + 2];
+            a3 += x[i + 3] * lo[i + 3];  b3 += x[i + 3] * hi[i + 3];
         }
-        out.push_back((float)(acc * m_scale));
+        const float a = a0 + a1 + a2 + a3, b = b0 + b1 + b2 + b3;
+        out.push_back(a + f * (b - a));
         m_pos += m_step;
     }
 
-    const long drop = (long)floor(m_pos - m_half) - 1;
+    const int drop = (int)m_pos - m_side + 1;
     if (drop > 8192) {
         m_buf.erase(m_buf.begin(), m_buf.begin() + drop);
         m_pos -= (double)drop;
@@ -441,44 +474,59 @@ void Resampler::process(const float * in, size_t n, std::vector<float> & out)
 void Fft::init(unsigned order)
 {
     const size_t n = (size_t)1 << order;
-    m_cos.resize(n / 2);
-    m_sin.resize(n / 2);
-    for (size_t k = 0; k < n / 2; ++k) {
-        m_cos[k] = cos(2.0 * kPi * (double)k / (double)n);
-        m_sin[k] = sin(2.0 * kPi * (double)k / (double)n);
-    }
-    m_rev.resize(n);
-    for (size_t i = 0; i < n; ++i) {
-        uint32_t r = 0;
-        for (unsigned b = 0; b < order; ++b) if (i & ((size_t)1 << b)) r |= 1u << (order - 1 - b);
-        m_rev[i] = r;
+    m_cos.resize(n);
+    m_sin.resize(n);
+    for (size_t half = 1; half < n; half <<= 1) {
+        for (size_t k = 0; k < half; ++k) {
+            const double a = kPi * (double)k / (double)half;
+            m_cos[half + k] = (float)cos(a);
+            m_sin[half + k] = (float)-sin(a);
+        }
     }
 }
 
-void Fft::run(double * re, double * im, bool inverse) const
+//! Halves first, then the pass that joins them: a piece that fits a cache is
+//! finished before the next is touched, where whole passes over the search's
+//! transform go out to memory for each.
+void Fft::pass(float * re, float * im, size_t n) const
 {
-    const size_t n = m_rev.size();
-    for (size_t i = 0; i < n; ++i) {
-        const size_t j = m_rev[i];
+    if (n == 4) {
+        // No multiplies: the turns are 1 and -i.
+        const float ar = re[0] + re[1], ai = im[0] + im[1], br = re[0] - re[1], bi = im[0] - im[1];
+        const float cr = re[2] + re[3], ci = im[2] + im[3], dr = re[2] - re[3], di = im[2] - im[3];
+        re[0] = ar + cr;  im[0] = ai + ci;
+        re[1] = br + di;  im[1] = bi - dr;
+        re[2] = ar - cr;  im[2] = ai - ci;
+        re[3] = br - di;  im[3] = bi + dr;
+        return;
+    }
+    const size_t half = n / 2;
+    pass(re, im, half);
+    pass(re + half, im + half, half);
+    const float * __restrict wr = m_cos.data() + half, * __restrict wi = m_sin.data() + half;
+    float * __restrict ar = re, * __restrict ai = im, * __restrict br = re + half, * __restrict bi = im + half;
+    for (size_t j = 0; j < half; ++j) {
+        const float tr = br[j] * wr[j] - bi[j] * wi[j];
+        const float ti = br[j] * wi[j] + bi[j] * wr[j];
+        br[j] = ar[j] - tr;
+        bi[j] = ai[j] - ti;
+        ar[j] += tr;
+        ai[j] += ti;
+    }
+}
+
+void Fft::run(float * re, float * im, size_t n, bool inverse) const
+{
+    // Into bit-reversed order; j counts with its bits the other way round.
+    for (size_t i = 0, j = 0; i < n; ++i) {
         if (j > i) { std::swap(re[i], re[j]); std::swap(im[i], im[j]); }
+        size_t bit = n >> 1;
+        for (; j & bit; bit >>= 1) j ^= bit;
+        j |= bit;
     }
-    const double sign = inverse ? 1.0 : -1.0;
-    for (size_t len = 2; len <= n; len <<= 1) {
-        const size_t half = len / 2;
-        const size_t step = n / len;
-        for (size_t i = 0; i < n; i += len) {
-            for (size_t j = 0; j < half; ++j) {
-                const double wr = m_cos[j * step];
-                const double wi = sign * m_sin[j * step];
-                double * ar = re + i + j,        * ai = im + i + j;
-                double * br = re + i + j + half, * bi = im + i + j + half;
-                const double tr = *br * wr - *bi * wi;
-                const double ti = *br * wi + *bi * wr;
-                *br = *ar - tr; *bi = *ai - ti;
-                *ar += tr;      *ai += ti;
-            }
-        }
-    }
+    // Backwards is forwards with the two parts changing places.
+    if (inverse) std::swap(re, im);
+    pass(re, im, n);
 }
 
 // ---------------------------------------------------------------------------
@@ -489,13 +537,11 @@ Analyzer::Analyzer(double historySec)
 {
     historySec = std::max(1.0, std::min(kMaxHistorySec, historySec));
     m_hist.assign((size_t)(historySec * kRate), 0.0f);
-    m_corrFft.init(kCorrOrder);
-    m_frameFft.init(11);
-    m_modelFft.init(10);
+    m_fft.init(kCorrOrder);
     m_re.resize((size_t)1 << kCorrOrder);
     m_im.resize((size_t)1 << kCorrOrder);
     m_window.resize(kFrame);
-    for (int i = 0; i < kFrame; ++i) m_window[(size_t)i] = 0.5 - 0.5 * cos(2.0 * kPi * i / kFrame);
+    for (int i = 0; i < kFrame; ++i) m_window[(size_t)i] = (float)(0.5 - 0.5 * cos(2.0 * kPi * i / kFrame));
     m_sxx.assign(kBins, 0.0);
     m_syy.assign(kBins, 0.0);
     m_mic.reserve(kBlock * 2);
@@ -506,8 +552,7 @@ void Analyzer::resetMeasurement()
 {
     std::fill(m_sxx.begin(), m_sxx.end(), 0.0);
     std::fill(m_syy.begin(), m_syy.end(), 0.0);
-    m_blockSpectra.clear();
-    m_blockFrames.clear();
+    m_blocks.clear();
     m_result = Result();
     m_mic.clear();
     m_micPeak = 0.0f;
@@ -629,15 +674,15 @@ void Analyzer::analyseBlock()
 
     // History, oldest first, in the real part; the block in the imaginary
     // part. One transform gives both spectra.
-    double * re = m_re.data();
-    double * im = m_im.data();
+    float * re = m_re.data();
+    float * im = m_im.data();
     for (size_t i = m_histPos; i < N; ++i) *re++ = m_hist[i];
     for (size_t i = 0; i < m_histPos; ++i) *re++ = m_hist[i];
     re = m_re.data();
-    std::fill(re + N, re + M, 0.0);
+    std::fill(re + N, re + M, 0.0f);
     for (size_t i = 0; i < (size_t)kBlock; ++i) im[i] = y[i];
-    std::fill(im + kBlock, im + M, 0.0);
-    m_corrFft.run(re, im, false);
+    std::fill(im + kBlock, im + M, 0.0f);
+    m_fft.run(re, im, M, false);
 
     // GCC-PHAT: the cross spectrum with its magnitude divided out, so every
     // frequency votes equally on the delay and loud bass does not smear the
@@ -654,24 +699,24 @@ void Analyzer::analyseBlock()
     if (!(magSum > 0.0)) return;
     const double eps = 1e-3 * magSum / (double)(kHi - kLo + 1);
 
-    re[0] = im[0] = 0.0;
-    re[M / 2] = im[M / 2] = 0.0;
+    re[0] = im[0] = 0.0f;
+    re[M / 2] = im[M / 2] = 0.0f;
     for (size_t k = 1; k < M / 2; ++k) {
         const size_t kc = M - k;
-        double gr = 0.0, gi = 0.0;
+        float gr = 0.0f, gi = 0.0f;
         if (k >= kLo && k <= kHi) {
             const double hr = 0.5 * (re[k] + re[kc]), hi = 0.5 * (im[k] - im[kc]);
             const double yr = 0.5 * (im[k] + im[kc]), yi = -0.5 * (re[k] - re[kc]);
             const double cr = hr * yr + hi * yi;     // H * conj(Y)
             const double ci = hi * yr - hr * yi;
             const double w = 1.0 / (sqrt((hr * hr + hi * hi) * (yr * yr + yi * yi)) + eps);
-            gr = cr * w;
-            gi = ci * w;
+            gr = (float)(cr * w);
+            gi = (float)(ci * w);
         }
         re[k] = gr;  im[k] = gi;
         re[kc] = gr; im[kc] = -gi;
     }
-    m_corrFft.run(re, im, true);
+    m_fft.run(re, im, M, true);
 
     // re[d] now holds the correlation of the block with the history from d
     // on. The block must lie inside what has been kept, and at least the
@@ -683,7 +728,7 @@ void Analyzer::analyseBlock()
     size_t best = dLo;
     double bestAbs = -1.0;
     for (size_t d = dLo; d <= dHi; ++d) {
-        const double a = fabs(re[d]);
+        const double a = fabsf(re[d]);
         if (a > bestAbs) { bestAbs = a; best = d; }
     }
     const size_t guard = (size_t)(0.02 * kRate);
@@ -691,7 +736,7 @@ void Analyzer::analyseBlock()
     size_t cnt = 0;
     for (size_t d = dLo; d <= dHi; ++d) {
         if (d + guard >= best && d <= best + guard) continue;
-        ss += re[d] * re[d];
+        ss += (double)re[d] * re[d];
         ++cnt;
     }
     if (cnt < 100 || !(ss > 0.0)) return;
@@ -738,7 +783,7 @@ void Analyzer::analyseBlock()
         if (a > b) return;
         double nearAbs = -1.0;
         for (long d = a; d <= b; ++d) {
-            const double v = fabs(re[(size_t)d]);
+            const double v = fabsf(re[(size_t)d]);
             if (v > nearAbs) { nearAbs = v; best = (size_t)d; }
         }
         r.confidence = nearAbs / rms;
@@ -760,11 +805,11 @@ void Analyzer::analyseBlock()
     std::vector<double> bx(kBins, 0.0), by(kBins, 0.0);
     for (int f0 = 0; f0 + kFrame <= kBlock; f0 += kHop) {
         for (int i = 0; i < kFrame; ++i) {
-            const double w = m_window[(size_t)i];
+            const float w = m_window[(size_t)i];
             re[i] = w * m_hist[(m_histPos + best + (size_t)(f0 + i)) % N];
             im[i] = w * y[f0 + i];
         }
-        m_frameFft.run(re, im, false);
+        m_fft.run(re, im, kFrame, false);
         for (int k = 0; k < kBins; ++k) {
             const int kc = (kFrame - k) & (kFrame - 1);
             const double hr = 0.5 * (re[k] + re[kc]), hi = 0.5 * (im[k] - im[kc]);
@@ -783,10 +828,14 @@ void Analyzer::analyseBlock()
         m_sxx[(size_t)k] += bx[(size_t)k] / tx;
         m_syy[(size_t)k] += by[(size_t)k] / tx;
     }
-    for (int k = 0; k < kBins; ++k) m_blockSpectra.push_back((float)(bx[(size_t)k] / tx));
-    for (int k = 0; k < kBins; ++k) m_blockSpectra.push_back((float)(by[(size_t)k] / tx));
-
-    keepFrames(best);
+    m_blocks.emplace_back();
+    Block & kept = m_blocks.back();
+    kept.spectra.resize(2 * kBins);
+    for (int k = 0; k < kBins; ++k) {
+        kept.spectra[(size_t)k] = (float)(bx[(size_t)k] / tx);
+        kept.spectra[(size_t)(kBins + k)] = (float)(by[(size_t)k] / tx);
+    }
+    keepFrames(best, kept.frames);
 
     ++r.matched;
     updateResponse();
@@ -817,6 +866,7 @@ struct GridTables {
     std::vector<size_t> w0;                  //!< where its weights start
     std::vector<double> weight;              //!< bins k0.. of every point, in turn
     std::vector<double> wideKernel, localKernel;   //!< offsets -span..span
+    int cLo = 0, cHi = 0;                    //!< the band's range: nothing outside it is ever suggested
     GridTables()
     {
         n = (int)floor(log2(kGridHiHz / kGridLoHz) * kGridPerOctave) + 1;
@@ -841,6 +891,9 @@ struct GridTables {
         w0[(size_t)n] = weight.size();
         kernel(2 * kGridPerOctave, wideKernel);
         kernel(kLocalSpan, localKernel);
+        cHi = n - 1;
+        while (frequency[(size_t)cLo] < kSearchLoHz) ++cLo;
+        while (frequency[(size_t)cHi] > kSearchHiHz) --cHi;
     }
     static void kernel(int span, std::vector<double> & out)
     {
@@ -937,10 +990,6 @@ template<typename Response>
 void spread(size_t blocks, Shape & full, const Response & response)
 {
     const GridTables & g = gridTables();
-    int cLo = 0, cHi = g.n - 1;
-    while (g.frequency[(size_t)cLo] < kSearchLoHz) ++cLo;
-    while (g.frequency[(size_t)cHi] > kSearchHiHz) --cHi;
-
     double sum[kMaxPeaks] = {}, sq[kMaxPeaks] = {}, oct[kMaxPeaks] = {}, octSq[kMaxPeaks] = {};
     int seen[kMaxPeaks] = {};
     std::vector<double> times(blocks), resp;
@@ -957,7 +1006,7 @@ void spread(size_t blocks, Shape & full, const Response & response)
             const int centre = (int)floor(log2(p.frequency / kGridLoHz) * kGridPerOctave + 0.5);
             const int qi = std::max(0, std::min((int)kFitQSteps, (int)floor(6.0 * log2(p.q / kFitQMin) + 0.5)));
             BellFit fit;
-            if (!fitBell(resp, centre, cLo, cHi, fit, p.q < kNarrowQ ? kFitSpan : kNarrowFitSpan, qi, qi)) continue;
+            if (!fitBell(resp, centre, g.cLo, g.cHi, fit, p.q < kNarrowQ ? kFitSpan : kNarrowFitSpan, qi, qi)) continue;
             const double o = (double)(fit.centre - centre) / kGridPerOctave;
             sum[i] += fit.gainDb;  sq[i] += fit.gainDb * fit.gainDb;
             oct[i] += o;           octSq[i] += o * o;
@@ -996,12 +1045,9 @@ double widenByHalf(Peak & p, const Shape & half)
     } else {
         // Not among the half's bumps: what is there at that place, if anything.
         const GridTables & g = gridTables();
-        int cLo = 0, cHi = g.n - 1;
-        while (g.frequency[(size_t)cLo] < kSearchLoHz) ++cLo;
-        while (g.frequency[(size_t)cHi] > kSearchHiHz) --cHi;
         const int centre = (int)floor(log2(p.frequency / kGridLoHz) * kGridPerOctave + 0.5);
         BellFit fit;
-        if (fitBell(half.responseDb, centre, cLo, cHi, fit, broad ? kFitSpan : kNarrowFitSpan, broad ? 0 : kNarrowQIndex)) {
+        if (fitBell(half.responseDb, centre, g.cLo, g.cHi, fit, broad ? kFitSpan : kNarrowFitSpan, broad ? 0 : kNarrowQIndex)) {
             frequency = g.frequency[(size_t)fit.centre];
             height = fit.gainDb;
         }
@@ -1043,26 +1089,14 @@ void findBumps(Shape & r)
     std::vector<double> localTrend;
     robustTrend(kLocalSpan, localTrend);
 
+    const int cLo = g.cLo, cHi = g.cHi;
     double off = 0.0;
-    int cnt = 0;
-    for (int j = 0; j < n; ++j) {
-        if (r.frequency[(size_t)j] < kSearchLoHz || r.frequency[(size_t)j] > kSearchHiHz) continue;
-        off += r.trendDb[(size_t)j];
-        ++cnt;
-    }
-    if (cnt > 0) off /= cnt;
+    for (int j = cLo; j <= cHi; ++j) off += r.trendDb[(size_t)j];
+    off /= cHi - cLo + 1;
     for (int j = 0; j < n; ++j) {
         r.responseDb[(size_t)j] -= off;
         r.trendDb[(size_t)j] -= off;
         localTrend[(size_t)j] -= off;
-    }
-
-    // The band's range on the grid. Nothing outside it is ever suggested.
-    int cLo = n, cHi = -1;
-    for (int j = 0; j < n; ++j) {
-        if (r.frequency[(size_t)j] < kSearchLoHz || r.frequency[(size_t)j] > kSearchHiHz) continue;
-        cLo = std::min(cLo, j);
-        cHi = std::max(cHi, j);
     }
 
     // Bumps: local maxima of an excess inside the band's range, each fitted
@@ -1168,22 +1202,21 @@ void findBumps(Shape & r)
 } // anonymous namespace
 
 //! The block's band powers, frame by frame, the matched output's from `best` on.
-void Analyzer::keepFrames(size_t best)
+void Analyzer::keepFrames(size_t best, std::vector<float> & frames)
 {
     static const BandTable table;
-    const size_t at = m_blockFrames.size();
-    m_blockFrames.resize(at + kModelBlock);
+    frames.resize(kModelBlock);
     const size_t N = m_hist.size();
-    double * re = m_re.data();
-    double * im = m_im.data();
+    float * re = m_re.data();
+    float * im = m_im.data();
     for (int t = 0; t < kModelFrames; ++t) {
         const size_t f0 = (size_t)(t * kModelHop);
         for (int i = 0; i < kModelFrame; ++i) {
-            const double w = m_window[(size_t)i * 2];
+            const float w = m_window[(size_t)i * 2];
             re[i] = w * m_hist[(m_histPos + best + f0 + (size_t)i) % N];
             im[i] = w * m_mic[f0 + (size_t)i];
         }
-        m_modelFft.run(re, im, false);
+        m_fft.run(re, im, kModelFrame, false);
         double px[kModelFrame / 2 + 1], py[kModelFrame / 2 + 1];
         for (int k = 0; k <= kModelFrame / 2; ++k) {
             const int kc = (kModelFrame - k) & (kModelFrame - 1);
@@ -1199,7 +1232,7 @@ void Analyzer::keepFrames(size_t best)
                 sx += table.weight[i] * px[k];
                 sy += table.weight[i] * py[k];
             }
-            float * p = m_blockFrames.data() + at + (size_t)b * 2 * kModelFrames;
+            float * p = frames.data() + (size_t)b * 2 * kModelFrames;
             p[t] = (float)sx;
             p[kModelFrames + t] = (float)sy;
         }
@@ -1222,14 +1255,13 @@ void Analyzer::updateResponse()
     RoomFit fit;
     bool separate = false;
     if (m_separate) {
-        fitRoom(m_blockFrames, fit);
+        fitRoom(m_blocks, fit);
         separate = analyseRoom(fit, std::vector<double>(fit.blocks, 1.0), full);
         if (separate && (int)fit.blocks >= kMinBlocks)
             spread(fit.blocks, full, [&](const std::vector<double> & times, std::vector<double> & resp) { return roomResponse(fit, times, resp); });
-    }
-    if (!m_separate) {
+    } else {
         analyseSpectra(m_sxx.data(), m_syy.data(), full);
-        const size_t blocks = m_blockSpectra.size() / (2 * kBins);
+        const size_t blocks = m_blocks.size();
         std::vector<double> sx, sy;
         if ((int)blocks >= kMinBlocks)
             spread(blocks, full, [&](const std::vector<double> & times, std::vector<double> & resp) {
@@ -1237,7 +1269,7 @@ void Analyzer::updateResponse()
                 sy.assign((size_t)kBins, 0.0);
                 for (size_t b = 0; b < blocks; ++b) {
                     if (!(times[b] > 0.0)) continue;
-                    const float * p = m_blockSpectra.data() + b * 2 * kBins;
+                    const float * p = m_blocks[b].spectra.data();
                     for (size_t k = 0; k < (size_t)kBins; ++k) { sx[k] += times[b] * p[k]; sy[k] += times[b] * p[kBins + k]; }
                 }
                 spectraResponse(sx.data(), sy.data(), resp);
@@ -1275,23 +1307,21 @@ void Analyzer::updateResponse()
     int halfTop[2];             // and which of the whole walk's bumps it is
     double reading[2][kMaxPeaks] = {};      // how tall each half has each of them
     int halves = 0;
-    const size_t blocks = m_blockSpectra.size() / (2 * kBins);
+    const size_t blocks = m_blocks.size();
     if (r.peaks > 0 && (int)blocks >= kMinBlocks) {
-        std::vector<double> sx((size_t)kBins), sy((size_t)kBins);
         for (int h = 0; h < 2; ++h) {
-            const size_t b0 = h == 0 ? 0 : blocks / 2, b1 = h == 0 ? blocks / 2 : blocks;
-            std::fill(sx.begin(), sx.end(), 0.0);
-            std::fill(sy.begin(), sy.end(), 0.0);
-            for (size_t b = b0; b < b1; ++b) {
-                const float * p = m_blockSpectra.data() + b * 2 * kBins;
-                for (int k = 0; k < kBins; ++k) { sx[(size_t)k] += p[k]; sy[(size_t)k] += p[kBins + k]; }
-            }
             Shape s;
             if (separate) {
                 std::vector<double> times(fit.blocks, 0.0);
                 for (size_t b = 0; b < fit.blocks; ++b) if ((b < fit.blocks / 2) == (h == 0)) times[b] = 1.0;
                 if (!analyseRoom(fit, times, s)) continue;
             } else {
+                const size_t b0 = h == 0 ? 0 : blocks / 2, b1 = h == 0 ? blocks / 2 : blocks;
+                std::vector<double> sx((size_t)kBins, 0.0), sy((size_t)kBins, 0.0);
+                for (size_t b = b0; b < b1; ++b) {
+                    const float * p = m_blocks[b].spectra.data();
+                    for (int k = 0; k < kBins; ++k) { sx[(size_t)k] += p[k]; sy[(size_t)k] += p[kBins + k]; }
+                }
                 analyseSpectra(sx.data(), sy.data(), s);
             }
             for (int i = 0; i < r.peaks; ++i) reading[h][i] = widenByHalf(r.peak[i], s);
