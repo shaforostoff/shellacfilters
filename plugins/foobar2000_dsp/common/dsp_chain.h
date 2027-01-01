@@ -1,8 +1,8 @@
 /* ========================================
  *  dsp_chain.h - one DSP's preset in foobar2000's live DSP chain
  *
- *  Shared by the components with an element in the main window, ParaEQ and
- *  Retune. Include after stdafx.h. Main thread only, as everything on
+ *  Shared by the components that edit the chain themselves: the elements of
+ *  ParaEQ and Retune, the View > DSP windows of Declick and Dehum. Include after stdafx.h. Main thread only, as everything on
  *  dsp_config_manager is.
  * ======================================== */
 
@@ -18,14 +18,15 @@ inline bool query(const GUID & guid, dsp_preset & out) {
 }
 
 //! Replaces the DSP's preset in place, so the user's ordering against the
-//! other components survives an edit. One that is not in the chain goes last
-//! if `insertIfAbsent`, and is otherwise left out.
-inline void write(const dsp_preset & preset, bool insertIfAbsent) {
+//! other components survives an edit. One that is not in the chain goes to
+//! `where` if `insertIfAbsent`, and is otherwise left out.
+inline void write(const dsp_preset & preset, bool insertIfAbsent,
+                  dsp_config_manager::default_insert_t where = dsp_config_manager::default_insert_last) {
     dsp_preset_impl existing;
     if (!insertIfAbsent && !query(preset.get_owner(), existing)) return;
     dsp_config_manager::ptr api;
     if (dsp_config_manager::tryGet(api))
-        api->core_enable_dsp(preset, dsp_config_manager::default_insert_last);
+        api->core_enable_dsp(preset, where);
 }
 
 inline void remove(const GUID & guid) {

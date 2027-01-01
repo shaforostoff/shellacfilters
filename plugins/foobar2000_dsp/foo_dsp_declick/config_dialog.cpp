@@ -10,6 +10,7 @@
 #include "declick_preset.h"
 #include "resource.h"
 
+#include "dsp_menu_window.h"
 #include "slider_dialog.h"
 
 namespace {
@@ -88,7 +89,21 @@ struct Dialog {
     static void make(const Params & p, dsp_preset & out, bool bypass) {
         declick_preset::make(p, out, bypass);
     }
+
+    // For the View > DSP command.
+    static GUID guid() { return declick_preset::guid(); }
+    static GUID commandGuid() {
+        // {FD43AD62-7DA5-4BE8-B532-27187BF3E159}
+        return { 0xfd43ad62, 0x7da5, 0x4be8, { 0xb5, 0x32, 0x27, 0x18, 0x7b, 0xf3, 0xe1, 0x59 } };
+    }
+    static const char * name() { return "Declick"; }
+    static const char * description() {
+        return "Opens the Declick settings of the playback DSP chain.";
+    }
 };
+
+FB2K_SERVICE_FACTORY(dsp_menu_window::Command<Dialog>);
+FB2K_SERVICE_FACTORY(dsp_menu_window::ChainWatch<Dialog>);
 
 } // anonymous namespace
 

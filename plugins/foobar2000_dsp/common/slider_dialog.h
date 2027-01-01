@@ -18,6 +18,8 @@
  *  Plain Win32: no ATL, no WTL, no libPPUI, so the component builds from
  *  nothing but the foobar2000 SDK archive.
  *
+ *  dsp_menu_window.h runs the same dialog from the View menu, not modal.
+ *
  *  Include after stdafx.h, in one file of the component.
  * ======================================== */
 
@@ -258,14 +260,18 @@ INT_PTR CALLBACK proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
 
 } // namespace detail
 
-//! Runs the dialog, modal. Every change goes to `callback` as it is made;
-//! anything but OK puts `data` back. Main thread only.
-template <class D>
-void run(const dsp_preset & data, HWND parent, dsp_preset_edit_callback & callback) {
+inline void init_controls() {
     INITCOMMONCONTROLSEX icc;
     icc.dwSize = sizeof(icc);
     icc.dwICC = ICC_BAR_CLASSES | ICC_STANDARD_CLASSES;
     InitCommonControlsEx(&icc);
+}
+
+//! Runs the dialog, modal. Every change goes to `callback` as it is made;
+//! anything but OK puts `data` back. Main thread only.
+template <class D>
+void run(const dsp_preset & data, HWND parent, dsp_preset_edit_callback & callback) {
+    init_controls();
 
     detail::state<typename D::Params> st;
     st.callback = &callback;

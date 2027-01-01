@@ -255,7 +255,13 @@ also meant to drop into an install that is older or stranger than that one.
 
 ## Declick parameters
 
-Add *Declick (AR interpolation)* to the chain and press **Configure selected**.
+Add *Declick (AR interpolation)* to the chain and press **Configure selected**,
+or open **View → DSP → Declick**. Dehum has the same command.
+
+The View window is the same dialog, but it stays open while foobar2000 is used
+and edits the playback chain as its controls move. If the DSP is not in the
+chain, the first change, or OK, puts it at the front. Cancel, Esc and the close
+button put the chain's settings back as they were. Windows only.
 
 | | |
 | --- | --- |
@@ -4371,6 +4377,7 @@ common/                           shared by the components; no .cpp of its own
   dsp_chain.h                     finds and rewrites a DSP's preset in the chain
   dsp_element.h                   base of the UI elements that edit the DSP chain
   slider_dialog.h                 the slider dialog of Declick and Dehum
+  dsp_menu_window.h               the same dialog from View > DSP, on the live chain
 foo_dsp_decrackle/
   decrackle_core.{h,cpp}          the DSP (scalar + SSE2); no foobar2000 or Win32 dependency
   dsp_decrackle.cpp               the foobar2000 DSP service

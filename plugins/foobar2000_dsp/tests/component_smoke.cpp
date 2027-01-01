@@ -62,13 +62,39 @@ std::wstring findFoobarDir(const wchar_t * hint) {
     return std::wstring();
 }
 
-//! Minimal stand-in for the host. The DSP path never reaches into it, but the
-//! SDK wants a non-null pointer.
+//! The playback DSP chain, for the View > DSP windows. Tells the component of
+//! every change, as foobar2000 does.
+class stub_chain : public dsp_config_manager {
+public:
+    void get_core_settings(dsp_chain_config & out) override { out.copy(s_chain); }
+    void set_core_settings(const dsp_chain_config & in) override {
+        s_chain.copy(in);
+        for (size_t i = 0; i < s_watchers.size(); ++i)
+            s_watchers[i]->on_core_settings_change(s_chain);
+    }
+    bool configure_popup(dsp_chain_config &, fb2k::hwnd_t, const char *) override { return false; }
+    fb2k::hwnd_t configure_embedded(const dsp_chain_config &, fb2k::hwnd_t, unsigned, bool) override { return NULL; }
+    void configure_embedded_retrieve(fb2k::hwnd_t, dsp_chain_config &) override {}
+    void configure_embedded_change(fb2k::hwnd_t, const dsp_chain_config &) override {}
+
+    static dsp_chain_config_impl s_chain;
+    static std::vector<dsp_config_callback::ptr> s_watchers;
+};
+dsp_chain_config_impl stub_chain::s_chain;
+std::vector<dsp_config_callback::ptr> stub_chain::s_watchers;
+
+//! Minimal stand-in for the host. The DSP chain is the only service it has.
 class stub_api : public foobar2000_api {
 public:
-    service_class_ref service_enum_find_class(const GUID &) override { return NULL; }
-    bool service_enum_create(service_ptr_t<service_base> &, service_class_ref, t_size) override { return false; }
-    t_size service_enum_get_count(service_class_ref) override { return 0; }
+    service_class_ref service_enum_find_class(const GUID & guid) override {
+        return guid == dsp_config_manager::class_guid ? (service_class_ref)this : NULL;
+    }
+    bool service_enum_create(service_ptr_t<service_base> & out, service_class_ref which, t_size) override {
+        if (which == NULL) return false;
+        out = new service_impl_t<stub_chain>();
+        return true;
+    }
+    t_size service_enum_get_count(service_class_ref which) override { return which != NULL ? 1 : 0; }
     fb2k::hwnd_t get_main_window() override { return NULL; }
     bool assert_main_thread() override { return true; }
     bool is_main_thread() override { return true; }
@@ -785,6 +811,85 @@ int wmain(int argc, wchar_t ** argv) {
         check(probe.foundDialog, "config dialog opens a second time");
         check(cb.m_count > 0 && cb.m_last == preset,
               "Cancel restores the preset the dialog started with");
+    }
+
+    // --- View > DSP window ---------------------------------------------------
+    // Everything happens on this thread: the window is not modal.
+    if (wcsstr(dllPath.c_str(), L"foo_dsp_declick.dll") != NULL
+        || wcsstr(dllPath.c_str(), L"foo_dsp_dehum.dll") != NULL) {
+        mainmenu_commands::ptr menu;
+        for (service_factory_base * f = client->get_service_list(); f != NULL; f = f->__internal__next) {
+            service_ptr_t<service_base> svc;
+            if (f->get_class_guid() == mainmenu_commands::class_guid) {
+                f->instance_create(svc);
+                menu &= svc;
+            } else if (f->get_class_guid() == dsp_config_callback::class_guid) {
+                f->instance_create(svc);
+                dsp_config_callback::ptr w;
+                if (w &= svc) stub_chain::s_watchers.push_back(w);
+            }
+        }
+        check(menu.is_valid() && menu->get_parent() == mainmenu_groups::view_dsp,
+              "registers a command in View > DSP");
+        if (menu.is_valid()) {
+            dsp_chain_config_impl & chain = stub_chain::s_chain;
+            const auto open = [&]() -> HWND {
+                menu->execute(0, NULL);
+                HWND dlg = NULL;
+                EnumThreadWindows(GetCurrentThreadId(), findDialogProc, (LPARAM)&dlg);
+                return dlg;
+            };
+            const auto press = [](HWND dlg, int id) {
+                SendMessageW(dlg, WM_COMMAND, MAKEWPARAM(id, BN_CLICKED), (LPARAM)GetDlgItem(dlg, id));
+            };
+            const auto move = [](HWND dlg, int pos) {
+                const HWND slider = GetDlgItem(dlg, g_sliderId);
+                SendMessageW(slider, TBM_SETPOS, TRUE, (LPARAM)pos);
+                SendMessageW(dlg, WM_HSCROLL, MAKEWPARAM(SB_THUMBPOSITION, pos), (LPARAM)slider);
+            };
+            // Another DSP in the chain, which every step has to leave alone.
+            dsp_preset_impl other;
+            other.set_owner(mainmenu_groups::view_dsp);
+            chain.add_item(other);
+
+            HWND dlg = open();
+            check(dlg != NULL, "the command opens the window");
+            check(open() == dlg, "a second time, it is the same window");
+            check(chain.get_count() == 1, "opening it leaves the chain alone");
+            move(dlg, 250);
+            check(chain.get_count() == 2 && chain.get_item(0).get_owner() == dspGuid,
+                  "moving a slider puts the DSP first in the chain");
+            press(dlg, IDCANCEL);
+            check(!IsWindow(dlg) && chain.get_count() == 1, "Cancel takes it out again");
+
+            dlg = open();
+            press(dlg, IDOK);
+            check(!IsWindow(dlg) && chain.get_count() == 2 && chain.get_item(0) == preset,
+                  "OK adds it with the defaults");
+
+            dlg = open();
+            move(dlg, 250);
+            const dsp_preset_impl moved = chain.get_item(0);
+            check(chain.get_count() == 2 && moved != preset, "an edit replaces the chain's preset");
+            press(dlg, IDCANCEL);
+            check(chain.get_count() == 2 && chain.get_item(0) == preset, "Cancel puts the preset back");
+
+            dlg = open();
+            move(dlg, 800);
+            dsp_config_manager::get()->core_enable_dsp(moved);
+            check(SendDlgItemMessageW(dlg, g_sliderId, TBM_GETPOS, 0, 0) == 250,
+                  "a change made elsewhere shows in the window");
+            SendMessageW(dlg, WM_CLOSE, 0, 0);
+            check(!IsWindow(dlg) && chain.get_item(0) == moved, "and closing keeps that change");
+
+            dlg = open();
+            move(dlg, 800);
+            dsp_config_manager::get()->core_disable_dsp(dspGuid);
+            press(dlg, IDCANCEL);
+            check(chain.get_count() == 1, "taken out elsewhere, Cancel leaves it out");
+            check(chain.get_item(0) == other, "the other DSP was left alone");
+        }
+        stub_chain::s_watchers.clear();
     }
 
     // Release everything before the module goes away.
