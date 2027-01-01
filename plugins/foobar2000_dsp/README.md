@@ -3566,7 +3566,8 @@ A room that rings at one frequency makes every record sound wetter than it is.
 **Calibrate…** in the configuration dialog (on a Mac, the button under the
 curve in the configuration window) measures which frequency that is, with any
 recording device the system knows: a USB microphone, or a phone streaming its
-microphone through a virtual input device.
+microphone through a virtual input device. On Windows a phone running the
+**WO Mic** app is also used directly — see below.
 
 1. Start playback with Parametric EQ in the active DSP chain, at listening
    level.
@@ -3592,6 +3593,19 @@ response (blue), its trend (grey) and the response with the suggested cut
 Because the output is measured after the equaliser, a cut already on the band
 does not hide the bump, and calibrating again gives the same answer. Other DSPs
 after Parametric EQ in the chain are measured as part of the room.
+
+**A phone with WO Mic (Windows).** Start the app's server on the phone, with
+Wi-Fi as the transport, and press **Find phone**: the phone joins the
+microphone list, and neither WO Mic Client nor its virtual device is needed.
+The app does not announce itself, so every address of the local network is
+asked on the app's control port, 8125, which takes about two seconds. Once a
+phone has been used it is looked for each time the window opens, so a changed
+address does not matter. The address box is for a phone on a network the search
+does not cover: type its address and press **Find phone**. If the phone is
+found but no audio arrives, allow foobar2000 through Windows Firewall; guest
+Wi-Fi often keeps devices from seeing each other at all. Close WO Mic Client
+first if it is connected. The app's protocol is not published, so an update of
+the app may break this; the virtual device keeps working as before.
 
 On a Mac, the first **Start** asks for permission to use the microphone, on
 foobar2000's behalf. Without it macOS hands over silence rather than an error,

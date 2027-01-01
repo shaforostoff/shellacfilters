@@ -27,10 +27,14 @@ fb2k_component(foo_dsp_paraeq "Parametric EQ"
         paraeq_editor.cpp
         ui_element.cpp
         wasapi_capture.cpp
+        womic_capture.cpp
+        womic_decoder.cpp
         foo_dsp_paraeq.rc
 
         paraeq_editor.h
         wasapi_capture.h
+        womic_capture.h
+        womic_decoder.h
 
     # The same editor in Cocoa, for the DSP's configuration window and the
     # layout element.
@@ -46,9 +50,10 @@ fb2k_component(foo_dsp_paraeq "Parametric EQ"
         coreaudio_capture.h
 )
 
-# The calibration window's microphone input is WASAPI, which is COM, on Windows.
+# The calibration window's microphone input is WASAPI, which is COM, on Windows,
+# or a phone over Winsock.
 if(WIN32)
-    target_link_libraries(foo_dsp_paraeq PRIVATE ole32)
+    target_link_libraries(foo_dsp_paraeq PRIVATE ole32 ws2_32 iphlpapi)
 else()
     # On macOS it is a HAL IOProc, and AVFoundation asks for the permission.
     target_link_libraries(foo_dsp_paraeq PRIVATE "-framework CoreAudio" "-framework AVFoundation")

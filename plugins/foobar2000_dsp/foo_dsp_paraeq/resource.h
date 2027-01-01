@@ -37,5 +37,8 @@
 #define IDC_CAL_RESULT              4105
 #define IDC_CAL_APPLY               4106
 #define IDC_CAL_CHOICE              4107
+#define IDC_CAL_ADDRESS             4108
+#define IDC_CAL_FIND                4109
+#define IDC_CAL_FIND_STATUS         4110
 
 #endif // FOO_DSP_PARAEQ_RESOURCE_H

@@ -35,7 +35,7 @@ END
 // IDC_CAL_PLOT is owner-drawn: the measured response, its trend and the
 // response with the suggested cut applied.
 
-IDD_PARAEQ_CALIBRATE DIALOGEX 0, 0, 330, 268
+IDD_PARAEQ_CALIBRATE DIALOGEX 0, 0, 330, 287
 STYLE DS_SETFONT | DS_MODALFRAME | DS_FIXEDSYS | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "Calibrate Reverb cut"
 FONT 8, "MS Shell Dlg", 400, 0, 0x1
@@ -47,13 +47,20 @@ BEGIN
     COMBOBOX        IDC_CAL_DEVICE,54,36,212,200,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
     DEFPUSHBUTTON   "&Start",IDC_CAL_START,270,35,53,14
 
-    LTEXT           "",IDC_CAL_STATUS,7,55,316,42
-    CONTROL         "",IDC_CAL_PLOT,"Static",SS_OWNERDRAW,7,99,316,122
-    LTEXT           "",IDC_CAL_RESULT,7,225,316,18
+    // A phone running the WO Mic app. The address is only for a network the
+    // search does not reach.
+    LTEXT           "&WO Mic (Smartphone):",IDC_STATIC,7,57,84,8
+    EDITTEXT        IDC_CAL_ADDRESS,92,55,62,12,ES_AUTOHSCROLL
+    LTEXT           "",IDC_CAL_FIND_STATUS,158,57,109,8
+    PUSHBUTTON      "&Find phone",IDC_CAL_FIND,270,54,53,14
 
-    COMBOBOX        IDC_CAL_CHOICE,7,248,150,200,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP | WS_DISABLED
-    PUSHBUTTON      "&Apply to Reverb cut",IDC_CAL_APPLY,161,247,84,14,WS_DISABLED
-    PUSHBUTTON      "Close",IDCANCEL,273,247,50,14
+    LTEXT           "",IDC_CAL_STATUS,7,74,316,42
+    CONTROL         "",IDC_CAL_PLOT,"Static",SS_OWNERDRAW,7,118,316,122
+    LTEXT           "",IDC_CAL_RESULT,7,244,316,18
+
+    COMBOBOX        IDC_CAL_CHOICE,7,267,150,200,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP | WS_DISABLED
+    PUSHBUTTON      "&Apply to Reverb cut",IDC_CAL_APPLY,161,266,84,14,WS_DISABLED
+    PUSHBUTTON      "Close",IDCANCEL,273,266,50,14
 END
 
 /////////////////////////////////////////////////////////////////////////////
