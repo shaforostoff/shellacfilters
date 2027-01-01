@@ -11,7 +11,7 @@
 
 #include <memory>
 
-womic_capture::Capture::Decode womic_decoder(std::wstring & error)
+womic_capture::Capture::Decode womic_decoder(std::string & error)
 {
     static const uint8_t head[19] = {
         'O', 'p', 'u', 's', 'H', 'e', 'a', 'd',
@@ -33,8 +33,8 @@ womic_capture::Capture::Decode womic_decoder(std::wstring & error)
     try {
         packet_decoder::g_open(dec, true, packet_decoder::owner_matroska, 0, &setup, sizeof setup, fb2k::noAbort);
     } catch (std::exception const & e) {
-        error = L"foobar2000 could not open its Opus decoder: ";
-        error += pfc::stringcvt::string_wide_from_utf8(e.what()).get_ptr();
+        error = "foobar2000 could not open its Opus decoder: ";
+        error += e.what();
         return nullptr;
     }
     const size_t padding = dec->initPadding();

@@ -15,245 +15,27 @@
 
 #include "stdafx.h"
 
-#include "paraeq_calibrate.h"
+#include "calibrate_worker.h"
 #include "paraeq_core.h"
 #include "paraeq_preset.h"
 #include "resource.h"
-#include "wasapi_capture.h"
-#include "womic_capture.h"
-#include "womic_decoder.h"
 
-#include <atomic>
-#include <condition_variable>
 #include <memory>
-#include <mutex>
 #include <string>
-#include <thread>
 #include <vector>
 
-using paraeq_calib::Peak;
-using paraeq_calib::Result;
+using namespace paraeq_calib;
 
 namespace {
 
-//! The microphone last used, so that it is preselected next time. A phone
-//! found on the network is kPhoneId and its address, and is looked for again
-//! when the window opens.
-const GUID guid_cfg_device = { 0x7c3e9a51, 0x2d84, 0x4f6b, { 0x9b, 0x1e, 0x5a, 0x0c, 0x8d, 0x47, 0xe2, 0xf3 } };
-cfg_string cfg_device(guid_cfg_device, "");
-
 const UINT_PTR kTimer = 1;
-
-const wchar_t kPhoneId[] = L"womic:";
-
-bool is_phone(const std::wstring & id) { return id.compare(0, wcslen(kPhoneId), kPhoneId) == 0; }
-
-std::string phone_address(const std::wstring & id)
-{
-    return pfc::stringcvt::string_utf8_from_wide(id.c_str() + wcslen(kPhoneId)).get_ptr();
-}
-
-//! The chosen microphone: a device of this computer, or a phone.
-class Mic {
-public:
-    bool open(const std::wstring & id, const std::atomic<bool> & cancel, std::wstring & error)
-    {
-        close();
-        if (!is_phone(id)) return m_device.open(id, error);
-        womic_capture::Capture::Decode decode = womic_decoder(error);
-        return decode && m_phone.open(phone_address(id), std::move(decode), cancel, error);
-    }
-    void close() { m_device.close(); m_phone.close(); }
-    bool isOpen() const { return m_device.isOpen() || m_phone.isOpen(); }
-    double rate() const { return m_phone.isOpen() ? m_phone.rate() : m_device.rate(); }
-    unsigned channels() const { return m_phone.isOpen() ? m_phone.channels() : m_device.channels(); }
-    bool read(std::vector<float> & out, std::wstring & error)
-    {
-        if (m_phone.isOpen()) return m_phone.read(out, error);
-        if (m_device.read(out)) return true;
-        error = L"The microphone stopped delivering audio (unplugged or disabled?).";
-        return false;
-    }
-
-private:
-    wasapi_capture::Capture m_device;
-    womic_capture::Capture  m_phone;
-};
-
-//! The delay is taken to be at least foobar2000's buffer less this, which
-//! leaves room for a buffer that is not quite full and loses at most a block
-//! or two after a seek, while it refills.
-const double kSeekMarginSec = 1.0;
-
-class Worker {
-public:
-    struct Snapshot {
-        Result       result;
-        double       historySec = 0.0;
-        unsigned     outRate = 0;
-        bool         capturing = false;
-        double       micRate = 0.0;
-        unsigned     micChannels = 0;
-        std::wstring error;
-        unsigned     serial = 0;    //!< bumps when the result changes
-    };
-
-    //! `bufferSec` is foobar2000's output buffer, which sets how much output
-    //! is kept to search.
-    explicit Worker(double bufferSec)
-        : m_historySec(paraeq_calib::historyFor(bufferSec)),
-          m_minLagSec(bufferSec - kSeekMarginSec)
-    {
-        paraeq_calib::tap::open();
-        m_thread = std::thread([this] { run(); });
-    }
-
-    ~Worker()
-    {
-        {
-            std::lock_guard<std::mutex> lock(m_lock);
-            m_quit = true;
-            m_cancel = true;
-        }
-        m_wake.notify_all();
-        m_thread.join();
-        paraeq_calib::tap::close();
-    }
-
-    void start(const std::wstring & id)
-    {
-        std::lock_guard<std::mutex> lock(m_lock);
-        m_deviceId = id;
-        m_want = true;
-        m_cancel = false;
-        ++m_request;
-        m_snap.error.clear();
-        m_wake.notify_all();
-    }
-
-    void stop()
-    {
-        std::lock_guard<std::mutex> lock(m_lock);
-        m_want = false;
-        m_cancel = true;
-        ++m_request;
-        m_wake.notify_all();
-    }
-
-    void snapshot(Snapshot & out)
-    {
-        std::lock_guard<std::mutex> lock(m_lock);
-        out = m_snap;
-    }
-
-private:
-    void run()
-    {
-        const HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-        // Created here rather than as a member: it holds several megabytes of
-        // transform buffers, and only this thread touches it.
-        std::unique_ptr<paraeq_calib::Analyzer> an(new paraeq_calib::Analyzer(m_historySec));
-        an->setMinLag(m_minLagSec);
-        Mic cap;
-        std::vector<paraeq_calib::tap::Segment> segs;
-        std::vector<float> mic;
-        unsigned seen = 0;
-        unsigned outRate = 0;
-
-        for (;;) {
-            bool want;
-            unsigned request;
-            std::wstring id;
-            {
-                std::unique_lock<std::mutex> lock(m_lock);
-                m_wake.wait_for(lock, std::chrono::milliseconds(20),
-                                [this, seen] { return m_quit || m_request != seen; });
-                if (m_quit) break;
-                want = m_want;
-                request = m_request;
-                id = m_deviceId;
-            }
-
-            std::wstring error;
-            bool changed = false;
-            if (request != seen) {
-                seen = request;
-                cap.close();
-                if (want) {
-                    an->resetMeasurement();
-                    changed = true;
-                    if (!cap.open(id, m_cancel, error)) cap.close();
-                }
-            }
-
-            segs.clear();
-            paraeq_calib::tap::drain(segs);
-            for (size_t i = 0; i < segs.size(); ++i) {
-                an->feedOutput(segs[i].samples.data(), segs[i].samples.size(), segs[i].rate);
-                outRate = segs[i].rate;
-            }
-
-            if (cap.isOpen()) {
-                mic.clear();
-                if (!cap.read(mic, error)) {
-                    cap.close();
-                } else if (!mic.empty() && an->feedMic(mic.data(), mic.size(), cap.rate())) {
-                    changed = true;
-                }
-            }
-
-            std::lock_guard<std::mutex> lock(m_lock);
-            if (changed) {
-                m_snap.result = an->result();
-                ++m_snap.serial;
-            }
-            m_snap.historySec  = an->historySec();
-            m_snap.outRate     = outRate;
-            m_snap.capturing   = cap.isOpen();
-            m_snap.micRate     = cap.rate();
-            m_snap.micChannels = cap.channels();
-            // A start or stop since is newer than what went wrong before it.
-            if (!error.empty() && m_request == seen) { m_snap.error = error; m_want = false; }
-        }
-
-        cap.close();
-        an.reset();
-        if (SUCCEEDED(co)) CoUninitialize();
-    }
-
-    const double            m_historySec;
-    const double            m_minLagSec;
-    std::thread             m_thread;
-    std::mutex              m_lock;
-    std::condition_variable m_wake;
-    std::atomic<bool> m_cancel{false};      //!< cuts short a phone being connected
-    bool         m_quit = false;
-    bool         m_want = false;
-    unsigned     m_request = 0;
-    std::wstring m_deviceId;
-    Snapshot     m_snap;
-};
-
-//! foobar2000's configured output buffer, in seconds; 0 if it cannot say.
-//! That is the most the DSP chain runs ahead of what is heard, not how far
-//! ahead it is now - after a seek or at the start of playback it is less -
-//! so it sizes the history and is shown, and the search still covers all of it.
-double output_buffer_sec()
-{
-    try {
-        const double b = output_manager::get()->getCoreConfig().m_buffer_length;
-        return (b > 0.0 && b < 60.0) ? b : 0.0;
-    } catch (...) {
-        return 0.0;
-    }
-}
 
 struct cal_state {
     double                 bufferSec = 0.0;
     paraeq_calibrate_apply apply;
     void *                 ctx;
     std::unique_ptr<Worker> worker;
-    std::vector<wasapi_capture::Device> devices;    //!< what the microphone list holds
+    std::vector<Device> devices;    //!< what the microphone list holds
     womic_capture::Search search;
     bool pickPhone = false;     //!< select the phone the search finds
     Worker::Snapshot snap;
@@ -280,13 +62,13 @@ std::wstring hz(double f)
 void fill_devices(HWND dlg, cal_state * st)
 {
     const HWND combo = GetDlgItem(dlg, IDC_CAL_DEVICE);
-    std::wstring defaultId;
-    wasapi_capture::listDevices(st->devices, defaultId);
+    std::string defaultId;
+    listDevices(st->devices, defaultId);
 
-    const std::wstring remembered = pfc::stringcvt::string_wide_from_utf8(cfg_device.get()).get_ptr();
+    const std::string remembered = cfg_device.get().c_str();
     int sel = -1, def = -1;
     for (size_t i = 0; i < st->devices.size(); ++i) {
-        SendMessageW(combo, CB_ADDSTRING, 0, (LPARAM)st->devices[i].name.c_str());
+        SendMessageW(combo, CB_ADDSTRING, 0, (LPARAM)wide(st->devices[i].name).c_str());
         if (st->devices[i].id == remembered) sel = (int)i;
         if (st->devices[i].id == defaultId) def = (int)i;
     }
@@ -322,7 +104,7 @@ void list_phones(HWND dlg, cal_state * st, const std::vector<std::string> & foun
 {
     const HWND combo = GetDlgItem(dlg, IDC_CAL_DEVICE);
     const int old = (int)SendMessageW(combo, CB_GETCURSEL, 0, 0);
-    std::wstring selected;
+    std::string selected;
     if (old >= 0 && old < (int)st->devices.size()) selected = st->devices[(size_t)old].id;
 
     for (size_t i = st->devices.size(); i-- > 0;) {
@@ -333,14 +115,11 @@ void list_phones(HWND dlg, cal_state * st, const std::vector<std::string> & foun
     }
     int first = -1;
     for (const std::string & address : found) {
-        wasapi_capture::Device d;
-        const std::wstring wide = pfc::stringcvt::string_wide_from_utf8(address.c_str()).get_ptr();
-        d.id = kPhoneId + wide;
-        d.name = L"WO Mic phone (" + wide + L")";
+        const Device d = { kPhoneId + address, "WO Mic phone (" + address + ")" };
         if (st->running && d.id == selected) continue;
         if (first < 0) first = (int)st->devices.size();
         st->devices.push_back(d);
-        SendMessageW(combo, CB_ADDSTRING, 0, (LPARAM)d.name.c_str());
+        SendMessageW(combo, CB_ADDSTRING, 0, (LPARAM)wide(d.name).c_str());
     }
 
     int sel = st->devices.empty() ? -1 : 0;
@@ -378,7 +157,7 @@ void update_text(HWND dlg, cal_state * st)
     else if (s.historySec >= 0.5) status += L".";
 
     if (!s.error.empty()) {
-        status += L"\r\n" + s.error;
+        status += L"\r\n" + wide(s.error);
     } else if (s.capturing) {
         status += format(L" Microphone: %.0f Hz, %u ch", s.micRate, s.micChannels);
         if (r.blocks > 0) status += format(L", %.0f dBFS%s.", r.micDb, r.micClipped ? L" - CLIPPING, turn it down" : L"");
@@ -626,7 +405,7 @@ INT_PTR CALLBACK cal_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
         SendDlgItemMessageW(dlg, IDC_CAL_ADDRESS, EM_SETLIMITTEXT, 15, 0);
         // Unasked only for somebody who uses a phone.
         {
-            const std::wstring last = pfc::stringcvt::string_wide_from_utf8(cfg_device.get()).get_ptr();
+            const std::string last = cfg_device.get().c_str();
             if (is_phone(last)) find_phone(dlg, st, phone_address(last));
             else SetDlgItemTextW(dlg, IDC_CAL_FIND_STATUS, L"Start the app, then press Find phone.");
         }
@@ -678,7 +457,7 @@ INT_PTR CALLBACK cal_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
                     const int sel = (int)SendDlgItemMessageW(dlg, IDC_CAL_DEVICE, CB_GETCURSEL, 0, 0);
                     if (sel < 0 || sel >= (int)st->devices.size()) return TRUE;
                     st->pickPhone = false;      // starting one is a choice too
-                    cfg_device = pfc::stringcvt::string_utf8_from_wide(st->devices[(size_t)sel].id.c_str()).get_ptr();
+                    cfg_device = st->devices[(size_t)sel].id.c_str();
                     st->worker->start(st->devices[(size_t)sel].id);
                     set_running(dlg, st, true);
                 }
@@ -689,7 +468,7 @@ INT_PTR CALLBACK cal_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
             if (HIWORD(wp) == BN_CLICKED) {
                 wchar_t text[32] = {};
                 GetDlgItemTextW(dlg, IDC_CAL_ADDRESS, text, _countof(text));
-                const std::string address = pfc::stringcvt::string_utf8_from_wide(text).get_ptr();
+                const std::string address = utf8(text);
                 if (!address.empty() && !womic_capture::isAddress(address))
                     SetDlgItemTextW(dlg, IDC_CAL_FIND_STATUS, L"Type it like 192.168.1.20.");
                 else

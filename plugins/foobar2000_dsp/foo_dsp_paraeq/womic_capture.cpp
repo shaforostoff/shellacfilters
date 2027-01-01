@@ -434,7 +434,7 @@ bool Search::take(std::vector<std::string> & found)
 }
 
 bool Capture::open(const std::string & address, Decode decode, const std::atomic<bool> & cancel,
-                   std::wstring & error)
+                   std::string & error)
 {
     close();
 #ifdef _WIN32
@@ -443,7 +443,7 @@ bool Capture::open(const std::string & address, Decode decode, const std::atomic
 #else
     m_wsa = true;
 #endif
-    if (!m_wsa || !parse(address, m_phone)) { error = L"The phone's address is not valid."; close(); return false; }
+    if (!m_wsa || !parse(address, m_phone)) { error = "The phone's address is not valid."; close(); return false; }
     m_decode = std::move(decode);
 
     // Any free port will do, as the phone is told which. Before the start
@@ -454,7 +454,7 @@ bool Capture::open(const std::string & address, Decode decode, const std::atomic
     socklen_t len = sizeof local;
     if (m_media == INVALID_SOCKET || bind(m_media, (const sockaddr *)&local, sizeof local) != 0 ||
         getsockname(m_media, (sockaddr *)&local, &len) != 0 || !setNonBlocking(m_media)) {
-        error = L"Could not open a network port for the phone's audio.";
+        error = "Could not open a network port for the phone's audio.";
         close();
         return false;
     }
@@ -463,11 +463,11 @@ bool Capture::open(const std::string & address, Decode decode, const std::atomic
 
     m_control = beginConnect(m_phone);
     if (m_control == INVALID_SOCKET || !waitFor(m_control, true, kConnectMs, cancel)) {
-        error = L"The phone does not answer. Is the WO Mic app started on it, over Wi-Fi? "
-                L"If its address has changed, press Find phone."
+        error = "The phone does not answer. Is the WO Mic app started on it, over Wi-Fi? "
+                "If its address has changed, press Find phone."
 #ifdef __APPLE__
-                L" On macOS 15 or later foobar2000 must also be allowed in System Settings, "
-                L"Privacy & Security, Local Network."
+                " On macOS 15 or later foobar2000 must also be allowed in System Settings, "
+                "Privacy & Security, Local Network."
 #endif
                 ;
         close();
@@ -478,7 +478,7 @@ bool Capture::open(const std::string & address, Decode decode, const std::atomic
     if (!ask(m_control, kHelloMsg, kHello, sizeof kHello, cancel) ||
         !ask(m_control, kMediaMsg, media, sizeof media, cancel) ||
         !ask(m_control, kStartMsg, nullptr, 0, cancel)) {
-        error = L"The phone refused the connection. Is WO Mic Client connected to it?";
+        error = "The phone refused the connection. Is WO Mic Client connected to it?";
         close();
         return false;
     }
@@ -500,7 +500,7 @@ void Capture::close()
     m_decode = nullptr;
 }
 
-bool Capture::read(std::vector<float> & out, std::wstring & error)
+bool Capture::read(std::vector<float> & out, std::string & error)
 {
     if (!m_open) return false;
     const DWORD now = GetTickCount();
@@ -513,7 +513,7 @@ bool Capture::read(std::vector<float> & out, std::wstring & error)
         m_lastBeat = now;
         gone = !sendMsg(m_control, kBeatMsg, nullptr, 0);
     }
-    if (gone) { error = L"The phone closed the connection."; return false; }
+    if (gone) { error = "The phone closed the connection."; return false; }
 
     uint8_t p[2048];
     for (;;) {
@@ -523,7 +523,7 @@ bool Capture::read(std::vector<float> & out, std::wstring & error)
         if (n < 0) {
             if (wouldBlock()) break;
             if (lostDatagram()) continue;
-            error = L"The network connection to the phone failed.";
+            error = "The network connection to the phone failed.";
             return false;
         }
         if (from.sin_addr.s_addr != m_phone || (size_t)n <= kHeader || p[0] != 4) continue;
@@ -545,12 +545,12 @@ bool Capture::read(std::vector<float> & out, std::wstring & error)
     }
 
     if (now - m_lastPacket >= kSilentMs) {
-        error = m_any ? L"The phone stopped sending audio."
-                      : L"The phone is connected but its audio does not arrive. Allow foobar2000 through "
+        error = m_any ? "The phone stopped sending audio."
+                      : "The phone is connected but its audio does not arrive. Allow foobar2000 through "
 #ifdef _WIN32
-                        L"Windows Firewall on this network, then press Start again.";
+                        "Windows Firewall on this network, then press Start again.";
 #else
-                        L"the firewall in System Settings, Network, then press Start again.";
+                        "the firewall in System Settings, Network, then press Start again.";
 #endif
         return false;
     }
