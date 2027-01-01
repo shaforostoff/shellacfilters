@@ -46,7 +46,7 @@
 #ifdef DEBUG
 	#define kParaEQVersion 0xFFFFFFFF
 #else
-	#define kParaEQVersion 0x00010101
+	#define kParaEQVersion 0x00010102
 #endif
 
 //~~~~~~~~~~~~~~  Change!!! ~~~~~~~~~~~~~~~~~~~~~//

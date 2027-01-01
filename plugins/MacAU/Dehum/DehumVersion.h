@@ -46,7 +46,7 @@
 #ifdef DEBUG
 	#define kDehumVersion 0xFFFFFFFF
 #else
-	#define kDehumVersion 0x00010103
+	#define kDehumVersion 0x00010104
 #endif
 
 //~~~~~~~~~~~~~~  Change!!! ~~~~~~~~~~~~~~~~~~~~~//
