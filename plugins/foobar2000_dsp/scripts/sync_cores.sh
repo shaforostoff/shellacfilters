@@ -60,11 +60,16 @@ esac
 # that size for the VST, which would have diverged inside a month. MacAU is not
 # on that list and must not be: an Audio Unit has no Win32 window to put it in.
 #
+# MacAU takes the calibration window instead, which is Cocoa and compiles for
+# both. What it needs of its host is calibrate_host.h, and that and the Opus
+# decoder are each side's own.
+#
 mirrors="
 foobar2000_dsp/foo_dsp_declick|declick_core.h,declick_core.cpp|WinVST/Declick,LinuxVST/src/Declick,MacVST/Declick/source,MacAU/Declick,vdjplugin/vdj_declick
 foobar2000_dsp/foo_dsp_dehum|dehum_core.h,dehum_core.cpp|WinVST/Dehum,LinuxVST/src/Dehum,MacVST/Dehum/source,MacAU/Dehum,vdjplugin/vdj_dehum
 foobar2000_dsp/foo_dsp_paraeq|paraeq_core.h,paraeq_core.cpp|WinVST/ParaEQ,MacAU/ParaEQ
 foobar2000_dsp/foo_dsp_paraeq|paraeq_editor.h,paraeq_editor.cpp|WinVST/ParaEQ
+foobar2000_dsp/foo_dsp_paraeq|paraeq_calibrate.h,paraeq_calibrate.cpp,womic_capture.h,womic_capture.cpp,womic_decoder.h,coreaudio_capture.h,coreaudio_capture.cpp,calibrate_worker.h,calibrate_window_mac.h,calibrate_window_mac.mm|MacAU/ParaEQ
 WinVST/Declick|Declick.h,Declick.cpp,DeclickProc.cpp|LinuxVST/src/Declick,MacVST/Declick/source
 WinVST/Dehum|Dehum.h,Dehum.cpp,DehumProc.cpp|LinuxVST/src/Dehum,MacVST/Dehum/source
 "

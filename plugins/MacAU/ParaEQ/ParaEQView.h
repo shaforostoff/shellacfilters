@@ -73,6 +73,10 @@ OSStatus ParaEQ_CopyCocoaViewInfo(AudioUnitCocoaViewInfo * outInfo);
 //! Reset does. A host that offers its own is welcome to; not all of them do.
 - (void) restoreDefaults;
 
+//! Opens the room measurement for the Reverb cut, which foo_dsp_paraeq's
+//! Calibrate also opens: see calibrate_window_mac.h.
+- (void) calibrate;
+
 @end
 
 #endif // __OBJC__

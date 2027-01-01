@@ -41,6 +41,7 @@
  * ======================================== */
 
 #include "ParaEQ.h"
+#include "paraeq_calibrate.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -641,6 +642,41 @@ void testCocoaView() {
           "no latency property - the base class is still reached");
 }
 
+//! Calibrate hears the instance it was opened on, and no other: a host may run
+//! several, and a mix of two is the output of neither.
+void testCalibrateTap(const std::vector<float> & inL, const std::vector<float> & inR,
+                      const paraeq::Params & p) {
+    ParaEQ measured((AudioUnit)0), other((AudioUnit)0);
+    const void * instance = NULL;
+    check(measured.GetProperty(kParaEQProperty_Instance, kAudioUnitScope_Global, 0, &instance) == noErr
+          && instance == &measured, "the editor can name its own instance");
+
+    start(measured, kRate, p);
+    start(other, kRate, p);
+    std::vector<paraeq_calib::tap::Segment> got;
+    std::vector<float> aL, aR, bL, bR;
+
+    ParaEQ_calibrated.store(instance);
+    runBlocks(measured, inL, inR, aL, aR, oneBlockSize(480));
+    paraeq_calib::tap::open();
+    paraeq_calib::tap::drain(got);
+    check(got.empty(), "nothing is tapped while the window is closed");
+
+    runBlocks(other, inL, inR, bL, bR, oneBlockSize(480));
+    paraeq_calib::tap::drain(got);
+    check(got.empty(), "nor from an instance that is not the one measured");
+
+    // Longer than the mix buffer, so that it goes round more than once.
+    runBlocks(measured, inL, inR, aL, aR, oneBlockSize(1200));
+    paraeq_calib::tap::drain(got);
+    paraeq_calib::tap::close();
+    ParaEQ_calibrated.store(NULL);
+
+    bool same = got.size() == 1 && got[0].rate == (unsigned)kRate && got[0].samples.size() == aL.size();
+    for (size_t i = 0; same && i < aL.size(); ++i) same = got[0].samples[i] == 0.5f * (aL[i] + aR[i]);
+    check(same, "and the measured one's output arrives whole, as the mean of its channels");
+}
+
 //! The sample rate reaches the design, so the same controls at a different rate
 //! are a different set of coefficients and the same curve.
 void testSampleRates(const std::vector<float> & inL, const std::vector<float> & inR,
@@ -689,6 +725,7 @@ int main() {
     testValueStrings();
     testClumpNames();
     testCocoaView();
+    testCalibrateTap(inL, inR, p);
 
     if (g_failures == 0) { printf("\nOK\n"); return 0; }
     printf("\n%d failure(s)\n", g_failures);

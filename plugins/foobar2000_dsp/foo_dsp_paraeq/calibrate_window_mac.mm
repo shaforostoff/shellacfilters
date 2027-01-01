@@ -12,15 +12,15 @@
  *  being posted to, so the worker never waits on the UI and closing the
  *  window never races a message in flight.
  *
- *  What macOS adds is permission. foobar2000 declares the microphone in its
- *  Info.plist, so it may ask; until the user has said yes, a device delivers
+ *  What macOS adds is permission. The host has to declare the microphone in
+ *  its Info.plist to ask, as foobar2000 does; until the user has said yes, a device delivers
  *  silence rather than an error, which would read as a microphone that hears
  *  nothing. So Start asks first and says plainly when the answer was no. A
  *  phone on the network (womic_capture.h) is not a microphone to macOS and
  *  needs no such permission.
  * ======================================== */
 
-#include "stdafx.h"
+#include "calibrate_host.h"
 
 #import <AVFoundation/AVFoundation.h>
 #import <Cocoa/Cocoa.h>
@@ -364,7 +364,7 @@ const CGFloat kStatusH = 76.0, kResultH = 52.0;
         _address.hidden = YES;
         [self showFindStatus:@"Start the app, then press Find phone."];
         // Unasked only for somebody who uses a phone.
-        const std::string last = cfg_device.get().c_str();
+        const std::string last = remembered_device();
         if (is_phone(last)) [self searchFor:phone_address(last)];
         [self updateText];
         __weak FooDspParaEQCalibrateWindow * weakSelf = self;
@@ -405,7 +405,7 @@ const CGFloat kStatusH = 76.0, kResultH = 52.0;
 - (void)fillDevices {
     std::string defaultId;
     listDevices(_devices, defaultId);
-    const std::string remembered = cfg_device.get().c_str();
+    const std::string remembered = remembered_device();
     int sel = -1, def = -1;
     for (size_t i = 0; i < _devices.size(); ++i) {
         if (_devices[i].id == remembered) sel = (int)i;
@@ -495,7 +495,8 @@ const CGFloat kStatusH = 76.0, kResultH = 52.0;
     if (@available(macOS 15.0, *)) {
         if (found.empty()) {
             [self showFindStatus:@"Not found. Start the app, allow Local Network, or type the address."];
-            _findStatus.toolTip = @"foobar2000 must be allowed in System Settings, Privacy & Security, Local Network.";
+            _findStatus.toolTip = [NSString stringWithFormat:
+                @"%@ must be allowed in System Settings, Privacy & Security, Local Network.", ns(host_name())];
         }
     }
     _find.enabled = YES;
@@ -542,10 +543,10 @@ const CGFloat kStatusH = 76.0, kResultH = 52.0;
     NSMutableString * status = [NSMutableString string];
 
     if (s.historySec < 0.5)
-        [status appendString:@"No output from Parametric EQ yet - start playback with it in the active DSP chain."];
+        [status appendFormat:@"No output from Parametric EQ yet - start playback with it %s.", kWhereToInsert];
     else
         [status appendFormat:@"Output: %.0f s kept, %u Hz", s.historySec, s.outRate];
-    if (_bufferSec > 0.0) [status appendFormat:@"%@foobar2000 buffer %.1f s.", s.historySec < 0.5 ? @" " : @"; ", _bufferSec];
+    if (_bufferSec > 0.0) [status appendFormat:@"%@%@ buffer %.1f s.", s.historySec < 0.5 ? @" " : @"; ", ns(host_name()), _bufferSec];
     else if (s.historySec >= 0.5) [status appendString:@"."];
 
     if (_asking) {
@@ -563,8 +564,8 @@ const CGFloat kStatusH = 76.0, kResultH = 52.0;
         else if (r.matched > 0)
             [status appendString:@"\nAligning: a match, waiting for more to agree."];
         else if (r.blocks >= 8)
-            [status appendString:@"\nNOT ALIGNED: the microphone does not hear this output. Is foobar2000 the one "
-                                  "playing, through Parametric EQ, and loud enough at the microphone?"];
+            [status appendFormat:@"\nNOT ALIGNED: the microphone does not hear this output. Is %@ the one "
+                                  "playing, through Parametric EQ, and loud enough at the microphone?", ns(host_name())];
         else if (r.blocks > 0)
             [status appendString:@"\nAligning: listening for the output in the microphone..."];
         [status appendFormat:@"\nMeasured: %d of %d blocks (%.0f s)", r.matched, r.blocks,
@@ -626,7 +627,7 @@ const CGFloat kStatusH = 76.0, kResultH = 52.0;
     const NSInteger sel = _device.indexOfSelectedItem;
     if (!_worker || sel < 0 || sel >= (NSInteger)_devices.size()) return;
     _pickPhone = NO;        // starting one is a choice too
-    cfg_device = _devices[(size_t)sel].id.c_str();
+    remember_device(_devices[(size_t)sel].id);
     _worker->start(_devices[(size_t)sel].id);
     [self setRunning:YES];
 }
@@ -643,18 +644,21 @@ const CGFloat kStatusH = 76.0, kResultH = 52.0;
         [self beginCapture];
         return;
     }
-    // Asking needs the host to have said why in its Info.plist - without it
-    // macOS ends the process rather than ask - so only then; a host without
-    // it is tried as is, and a microphone that stays silent says so below.
+    // Asking needs the host to have said why in its Info.plist: without it
+    // macOS ends the process rather than ask. foobar2000 has; a host of the
+    // Audio Unit may not, and then only a phone will do.
     NSString * why = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"NSMicrophoneUsageDescription"];
     const AVAuthorizationStatus st = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio];
     if (st == AVAuthorizationStatusDenied || st == AVAuthorizationStatusRestricted) {
-        _worker->fail("foobar2000 is not allowed to use the microphone. Allow it in System Settings, "
-                      "Privacy & Security, Microphone, then restart foobar2000.");
+        [self failNotAllowed];
+        return;
+    }
+    if (st == AVAuthorizationStatusNotDetermined && why == nil) {
+        _worker->fail(host_name() + " cannot ask for the microphone. Use a phone running WO Mic instead.");
         [self tick];
         return;
     }
-    if (st == AVAuthorizationStatusNotDetermined && why != nil) {
+    if (st == AVAuthorizationStatusNotDetermined) {
         _asking = YES;
         _start.enabled = NO;
         [self updateText];
@@ -676,10 +680,15 @@ const CGFloat kStatusH = 76.0, kResultH = 52.0;
     if (granted) {
         [self beginCapture];
     } else {
-        _worker->fail("foobar2000 was not allowed to use the microphone. Allow it in System Settings, "
-                      "Privacy & Security, Microphone, then restart foobar2000.");
-        [self tick];
+        [self failNotAllowed];
     }
+}
+
+- (void)failNotAllowed {
+    const std::string host = host_name();
+    _worker->fail(host + " is not allowed to use the microphone. Allow it in System Settings, "
+                  "Privacy & Security, Microphone, then restart " + host + ".");
+    [self tick];
 }
 
 - (void)apply:(id)sender {

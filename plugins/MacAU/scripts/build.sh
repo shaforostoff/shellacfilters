@@ -124,9 +124,13 @@ if [ "$skip_tests" -eq 0 ]; then
         core=${entry##*:}
         src="$tests/${core}_au_verify.cpp"
         [ -f "$src" ] || { echo "  ${core}_au_verify.cpp is missing" >&2; exit 1; }
+        # ParaEQ hands its output to Calibrate, which is in a file of its own.
+        calib="$root/$name/${core}_calibrate.cpp"
+        [ -f "$calib" ] || calib=""
         clang++ -std=c++11 -O2 \
                 -I "$root/au_shim" -I "$root/$name" \
                 "$src" "$root/$name/$name.cpp" "$root/$name/${core}_core.cpp" \
+                ${calib:+"$calib"} \
                 -o "$build/tests/${core}_au_verify"
         "$build/tests/${core}_au_verify" || {
             echo "${core}_au_verify failed" >&2
@@ -164,7 +168,8 @@ frameworks="-framework AudioToolbox -framework CoreAudio -framework CoreFoundati
 # unchanged; it needs none of the AU SDK, only its own folder, which is what
 # keeps AUBase out of a translation unit that also has NSView in it.
 objcxxflags="-fobjc-arc"
-editor_frameworks="-framework AppKit -framework Foundation"
+# AVFoundation is how Calibrate asks for the microphone.
+editor_frameworks="-framework AppKit -framework Foundation -framework AVFoundation"
 
 for arch in $archs; do
     obj="$build/$arch/obj"
@@ -188,10 +193,9 @@ for arch in $archs; do
     # in the SDK behind it.
     for entry in $plugin_list; do
         name=${entry%%:*}
-        core=${entry##*:}
         (
             objs=""
-            for src in "$root/$name/$name.cpp" "$root/$name/${core}_core.cpp"; do
+            for src in "$root/$name"/*.cpp; do
                 o="$obj/${name}_$(basename "$src" .cpp).o"
                 objs="$objs $o"
                 clang++ $cxxflags -arch "$arch" -mmacosx-version-min="$macos_min" \

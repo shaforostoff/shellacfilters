@@ -20,7 +20,7 @@
  *  The app does not announce itself, so find() asks every address of the
  *  local network.
  *
- *  The Opus decoder is handed in, which keeps this free of foobar2000. Plain
+ *  The Opus decoder is handed in, which keeps this free of the host. Plain
  *  Winsock, nothing newer than Windows 7 used, or BSD sockets on macOS.
  * ======================================== */
 

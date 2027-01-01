@@ -158,7 +158,7 @@ struct Wsa { bool ok = true; };     // nothing to start up
 bool setNonBlocking(SOCKET s)
 {
     // Writing to a connection the phone has closed must not raise SIGPIPE,
-    // which would end foobar2000.
+    // which would end the host.
     const int on = 1;
     setsockopt((int)s, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on);
     return fcntl((int)s, F_SETFL, O_NONBLOCK) == 0;
@@ -169,7 +169,7 @@ bool wouldBlock() { return errno == EWOULDBLOCK || errno == EINPROGRESS; }
 bool lostDatagram() { return errno == EINTR; }
 
 //! An application may have only 256 files open unless it has raised that, and
-//! the search must leave foobar2000 enough to go on playing.
+//! the search must leave the host enough to go on playing.
 size_t batchSize()
 {
     rlimit r;
@@ -466,7 +466,7 @@ bool Capture::open(const std::string & address, Decode decode, const std::atomic
         error = "The phone does not answer. Is the WO Mic app started on it, over Wi-Fi? "
                 "If its address has changed, press Find phone."
 #ifdef __APPLE__
-                " On macOS 15 or later foobar2000 must also be allowed in System Settings, "
+                " On macOS 15 or later this application must also be allowed in System Settings, "
                 "Privacy & Security, Local Network."
 #endif
                 ;
@@ -546,7 +546,7 @@ bool Capture::read(std::vector<float> & out, std::string & error)
 
     if (now - m_lastPacket >= kSilentMs) {
         error = m_any ? "The phone stopped sending audio."
-                      : "The phone is connected but its audio does not arrive. Allow foobar2000 through "
+                      : "The phone is connected but its audio does not arrive. Allow this application through "
 #ifdef _WIN32
                         "Windows Firewall on this network, then press Start again.";
 #else

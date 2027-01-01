@@ -14,6 +14,7 @@ fb2k_component(foo_dsp_paraeq "Parametric EQ"
         womic_capture.cpp
         womic_decoder.cpp
 
+        calibrate_host.h
         calibrate_worker.h
         paraeq_calibrate.h
         paraeq_core.h

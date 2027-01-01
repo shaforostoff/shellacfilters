@@ -184,6 +184,7 @@ public:
 	//- so this gathers rather than converts, and retunes when anything moved.
 	paraeq::Params paramsFromControls();
 	void updateConfig();
+	void tapOutput(const Float32 * left, const Float32 * right, UInt32 frames);
 
 	//Two channels, because SupportedNumChannels() offers mono and stereo and
 	//nothing wider. Fixed members: paraeq::Channel has heapBytes() == 0, so

@@ -3626,6 +3626,8 @@ calibration window is a window of its own there, not a modal dialog, so the
 curve stays in view while a suggestion is applied; it closes with the
 configuration window.
 
+The [Audio Unit](#the-paraeq-audio-unit-editor) has the same window.
+
 ### Putting the equaliser in the layout
 
 It is a **Default UI element**, so it can live in the main window beside the
@@ -4747,6 +4749,23 @@ own, and two buttons' worth of chrome across the bottom would cost more room
 than the gestures are worth. Flatten is the VST editor's: every gain and the
 trim to 0 dB, leaving frequencies and Q alone, because the setup is worth
 keeping and the curve is not.
+
+**Calibrate…**, under the Reverb cut knobs and on the same menu, opens the
+window of [Calibrating Reverb cut to the room](#calibrating-reverb-cut-to-the-room).
+It is the same source, mirrored by `sync_cores`; `calibrate_host.h` is what the
+two hosts differ in, and `womic_decoder_au.cpp` decodes a phone's Opus with
+AudioToolbox where the component uses foobar2000's decoder. What to know in a
+host:
+
+* The unit has to hear what the room hears: put it on the track or output that
+  is playing. Whatever comes after it is measured as part of the room.
+* A host may run several ParaEQs. Calibrate measures the one whose editor it
+  was opened from, one at a time: opening it from another closes the first.
+  It also closes with the editor.
+* Permissions are the host's, not the plug-in's. An ordinary microphone works
+  only in a host that declares it uses one; in any other the window says so, and
+  a phone running WO Mic, which needs no microphone permission, still works. A
+  sandboxed host without network access cannot reach a phone.
 
 ### What version a host shows
 

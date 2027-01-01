@@ -21,6 +21,7 @@
 
 #include "ParaEQControls.h"
 #include "ParaEQView.h"
+#include "calibrate_window_mac.h"
 
 #include <cmath>
 #include <cstring>
@@ -724,6 +725,8 @@ static const ParaEQSectionSpec sSections[] = {
 static const int sSectionCount = (int)(sizeof(sSections) / sizeof(sSections[0]));
 static const int sColumnCount  = 14;
 
+static const int sCalibrateColumn = 4;  //!< REVERB CUT, which Calibrate is for
+
 
 // One entry per control, in parameter order.  These say what each control is
 // *for* on a disc transfer, because the layout is only worth having if the
@@ -799,7 +802,7 @@ static const char * const sParameterHelp[kNumberOfParameters] = {
 
 #pragma mark - Main view
 
-@interface ShellacFiltersParaEQView () <ShellacFiltersParaEQKnobDelegate>
+@interface ShellacFiltersParaEQView () <ShellacFiltersParaEQKnobDelegate, ShellacFiltersParaEQCalibrateHost>
 @end
 
 
@@ -809,7 +812,14 @@ static void sParaEQEventListener(void *inUserData, void *inObject,
                                  AudioUnitParameterValue inParameterValue);
 
 
+//! The editor whose Calibrate window is open.  The output tap is one to a
+//! process, so a host with several of these units measures one at a time.
+static __weak ShellacFiltersParaEQView *sCalibrating;
+
+
 @implementation ShellacFiltersParaEQView {
+    ShellacFiltersParaEQCalibrateWindow *_calibrateWindow;
+
     AudioUnit          _audioUnit;
     AUEventListenerRef _listener;
 
@@ -857,7 +867,17 @@ static void sParaEQEventListener(void *inUserData, void *inObject,
 
 - (void) dealloc
 {
+    [_calibrateWindow shutdown];
     if (_listener) AUListenerDispose(_listener);
+}
+
+
+// The Calibrate window goes with the editor: it measures through this unit, and
+// Apply lands here.
+- (void) viewWillMoveToWindow:(NSWindow *)newWindow
+{
+    if (!newWindow) [self _closeCalibrate];
+    [super viewWillMoveToWindow:newWindow];
 }
 
 
@@ -1058,6 +1078,11 @@ static NSTextField *sMakeLabel(NSString *string, CGRect frame, CGFloat fontSize,
                                     keyEquivalent:@""];
     [defaults setTarget:self];
 
+    NSMenuItem *calibrate = [menu addItemWithTitle:@"Calibrate to the Room…"
+                                            action:@selector(calibrate)
+                                     keyEquivalent:@""];
+    [calibrate setTarget:self];
+
     [self setMenu:menu];
 }
 
@@ -1095,6 +1120,19 @@ static NSTextField *sMakeLabel(NSString *string, CGRect frame, CGFloat fontSize,
             [NSColor secondaryLabelColor], NSFontWeightSemibold);
 
         [self addSubview:titleLabel];
+
+        // What Calibrate suggests is this section's three knobs, and the
+        // section has no switch to share the row with.
+        if (section->firstColumn == sCalibrateColumn) {
+            NSButton *button = [NSButton buttonWithTitle:@"Calibrate…"
+                                                  target:self action:@selector(calibrate)];
+            [button setControlSize:NSControlSizeSmall];
+            [button setFont:[NSFont systemFontOfSize:9]];
+            [button setFrame:NSMakeRect(x + 2, switchY, width - 4, sSwitchHeight)];
+            [button setToolTip:@"Measures the room with a microphone while music plays, "
+                                "and suggests a Reverb cut for it."];
+            [self addSubview:button];
+        }
 
         if (section->switchParameter == kNoSwitch) continue;
 
@@ -1297,6 +1335,55 @@ static NSTextField *sMakeLabel(NSString *string, CGRect frame, CGFloat fontSize,
         if (sGetParameterInfo(_audioUnit, (AudioUnitParameterID)i, &info)) {
             [self _setParameter:(AudioUnitParameterID)i to:info.defaultValue];
         }
+    }
+
+    [self reloadData];
+}
+
+
+#pragma mark - Calibrate
+
+- (void) _closeCalibrate
+{
+    [_calibrateWindow shutdown];
+    _calibrateWindow = nil;
+}
+
+
+- (void) calibrate
+{
+    const void *instance = NULL;
+    UInt32      size     = sizeof(instance);
+
+    if (AudioUnitGetProperty(_audioUnit, kParaEQProperty_Instance, kAudioUnitScope_Global,
+                             0, &instance, &size) != noErr) return;
+
+    ShellacFiltersParaEQView *other = sCalibrating;
+    if (other != self) [other _closeCalibrate];
+    sCalibrating = self;
+
+    ParaEQ_calibrated.store(instance);
+
+    if (!_calibrateWindow) {
+        _calibrateWindow = [[ShellacFiltersParaEQCalibrateWindow alloc] initWithHost:self];
+    }
+
+    [_calibrateWindow showOver:[self window]];
+}
+
+
+- (void) calibrationApplyFrequency:(double)frequency q:(double)q gainDb:(double)gainDb
+{
+    const AudioUnitParameterID parameters[] = { kParam_G, kParam_H, kParam_F };
+    const double               values[]     = { frequency, q, gainDb };
+
+    for (int i = 0; i < 3; i++) {
+        AudioUnitParameterInfo info;
+        if (!sGetParameterInfo(_audioUnit, parameters[i], &info)) continue;
+
+        [self _sendGesture:kAudioUnitEvent_BeginParameterChangeGesture forParameter:parameters[i]];
+        [self _setParameter:parameters[i] to:(float)sClamp(values[i], info.minValue, info.maxValue)];
+        [self _sendGesture:kAudioUnitEvent_EndParameterChangeGesture forParameter:parameters[i]];
     }
 
     [self reloadData];

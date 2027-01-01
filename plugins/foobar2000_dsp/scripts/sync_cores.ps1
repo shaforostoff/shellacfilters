@@ -63,6 +63,10 @@ $plugins = Split-Path -Parent $root                  # plugins
 # get the same instrument - the alternative was a second owner-drawn editor of
 # that size for the VST, which would have diverged inside a month. MacAU is not
 # on that list and must not be: an Audio Unit has no Win32 window to put it in.
+#
+# MacAU takes the calibration window instead, which is Cocoa and compiles for
+# both. What it needs of its host is calibrate_host.h, and that and the Opus
+# decoder are each side's own.
 
 $mirrors = @(
     @{
@@ -93,6 +97,20 @@ $mirrors = @(
         From  = Join-Path $root 'foo_dsp_paraeq'
         Files = @('paraeq_editor.h', 'paraeq_editor.cpp')
         To    = @((Join-Path $plugins 'WinVST\ParaEQ'))
+    },
+    @{
+        From  = Join-Path $root 'foo_dsp_paraeq'
+        Files = @('paraeq_calibrate.h',
+                  'paraeq_calibrate.cpp',
+                  'womic_capture.h',
+                  'womic_capture.cpp',
+                  'womic_decoder.h',
+                  'coreaudio_capture.h',
+                  'coreaudio_capture.cpp',
+                  'calibrate_worker.h',
+                  'calibrate_window_mac.h',
+                  'calibrate_window_mac.mm')
+        To    = @((Join-Path $plugins 'MacAU\ParaEQ'))
     },
     @{
         From  = Join-Path $plugins 'WinVST\Declick'

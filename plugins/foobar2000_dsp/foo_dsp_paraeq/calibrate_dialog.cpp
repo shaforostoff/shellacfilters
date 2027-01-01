@@ -65,7 +65,7 @@ void fill_devices(HWND dlg, cal_state * st)
     std::string defaultId;
     listDevices(st->devices, defaultId);
 
-    const std::string remembered = cfg_device.get().c_str();
+    const std::string remembered = remembered_device();
     int sel = -1, def = -1;
     for (size_t i = 0; i < st->devices.size(); ++i) {
         SendMessageW(combo, CB_ADDSTRING, 0, (LPARAM)wide(st->devices[i].name).c_str());
@@ -405,7 +405,7 @@ INT_PTR CALLBACK cal_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
         SendDlgItemMessageW(dlg, IDC_CAL_ADDRESS, EM_SETLIMITTEXT, 15, 0);
         // Unasked only for somebody who uses a phone.
         {
-            const std::string last = cfg_device.get().c_str();
+            const std::string last = remembered_device();
             if (is_phone(last)) find_phone(dlg, st, phone_address(last));
             else SetDlgItemTextW(dlg, IDC_CAL_FIND_STATUS, L"Start the app, then press Find phone.");
         }
@@ -457,7 +457,7 @@ INT_PTR CALLBACK cal_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
                     const int sel = (int)SendDlgItemMessageW(dlg, IDC_CAL_DEVICE, CB_GETCURSEL, 0, 0);
                     if (sel < 0 || sel >= (int)st->devices.size()) return TRUE;
                     st->pickPhone = false;      // starting one is a choice too
-                    cfg_device = st->devices[(size_t)sel].id.c_str();
+                    remember_device(st->devices[(size_t)sel].id);
                     st->worker->start(st->devices[(size_t)sel].id);
                     set_running(dlg, st, true);
                 }

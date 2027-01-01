@@ -7,11 +7,14 @@
  *  stays in view while the suggestion is applied; the configuration view
  *  closes it when it goes.
  *
- *  Objective-C++; include from .mm files only, after stdafx.h.
+ *  Objective-C++; include from .mm files only. The ParaEQ Audio Unit opens the
+ *  same window from a mirror of this file; calibrate_host.h is what differs.
  * ======================================== */
 
 #ifndef FOO_DSP_PARAEQ_CALIBRATE_WINDOW_MAC_H
 #define FOO_DSP_PARAEQ_CALIBRATE_WINDOW_MAC_H
+
+#include "calibrate_host.h"
 
 #import <Cocoa/Cocoa.h>
 

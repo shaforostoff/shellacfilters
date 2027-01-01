@@ -45,6 +45,7 @@
 =============================================================================*/
 #include "ParaEQ.h"
 #include "ParaEQView.h"
+#include "paraeq_calibrate.h"
 
 #include <string.h>
 
@@ -273,6 +274,14 @@ ComponentResult			ParaEQ::GetPropertyInfo (AudioUnitPropertyID	inID,
 		return noErr;
 	}
 
+	//For this unit's own editor, which is in the same binary: which instance it
+	//is looking at, to name as the one Calibrate measures.
+	if (inID == kParaEQProperty_Instance && inScope == kAudioUnitScope_Global) {
+		outDataSize = sizeof(const void *);
+		outWritable = false;
+		return noErr;
+	}
+
 	return AUEffectBase::GetPropertyInfo (inID, inScope, inElement, outDataSize, outWritable);
 }
 
@@ -300,6 +309,11 @@ ComponentResult			ParaEQ::GetProperty(	AudioUnitPropertyID inID,
 	//name, and this hands over the space for them.
 	if (inID == kAudioUnitProperty_CocoaUI && inScope == kAudioUnitScope_Global) {
 		return ParaEQ_CopyCocoaViewInfo((AudioUnitCocoaViewInfo *)outData);
+	}
+
+	if (inID == kParaEQProperty_Instance && inScope == kAudioUnitScope_Global) {
+		*(const void **)outData = this;
+		return noErr;
 	}
 
 	return AUEffectBase::GetProperty (inID, inScope, inElement, outData);
@@ -468,5 +482,34 @@ OSStatus		ParaEQ::ProcessBufferLists(AudioUnitRenderActionFlags & ioActionFlags,
 			if (ready[c] != NULL) chan[c].process(ready[c], (size_t)inFramesToProcess, 1);
 		}
 	}
+
+	//What Calibrate measures the room against, while its window is open. Closed,
+	//this is one relaxed load.
+	if (paraeq_calib::tap::active()
+		&& ParaEQ_calibrated.load(std::memory_order_relaxed) == this) {
+		tapOutput(ready[0], ready[1], inFramesToProcess);
+	}
 	return noErr;
+}
+
+std::atomic<const void *> ParaEQ_calibrated(NULL);
+
+//The render thread: a mix through the stack into a ring, no lock and no
+//allocation.
+void			ParaEQ::tapOutput(const Float32 * left, const Float32 * right, UInt32 frames)
+{
+	if (left == NULL) left = right;
+	if (right == NULL) right = left;
+	if (left == NULL) return;
+
+	const unsigned rate = (unsigned)(GetSampleRate() + 0.5);
+	float mono[512];
+	while (frames > 0) {
+		const UInt32 n = frames < 512 ? frames : 512;
+		for (UInt32 i = 0; i < n; ++i) mono[i] = 0.5f * (left[i] + right[i]);
+		paraeq_calib::tap::pushMono(mono, n, rate);
+		left += n;
+		right += n;
+		frames -= n;
+	}
 }

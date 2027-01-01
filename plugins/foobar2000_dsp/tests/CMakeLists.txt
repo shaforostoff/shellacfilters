@@ -421,6 +421,10 @@ foreach(_au Declick Dehum ParaEQ)
             "${_dir}/${_au}.cpp"
             "${_dir}/${_core}_core.cpp"
         )
+        # ParaEQ hands its output to Calibrate, which is in a file of its own.
+        if(EXISTS "${_dir}/${_core}_calibrate.cpp")
+            target_sources(${_core}_au_verify PRIVATE "${_dir}/${_core}_calibrate.cpp")
+        endif()
 
         target_include_directories(${_core}_au_verify PRIVATE
             "${MACAU_SHIM_DIR}"

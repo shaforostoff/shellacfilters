@@ -21,6 +21,8 @@
 
 #include "paraeq_core.h"
 
+#include <atomic>
+
 enum {
 	kParam_A =0,	//HP Freq
 	kParam_B =1,	//HP Slope
@@ -40,6 +42,15 @@ enum {
 	kParam_P =15,	//Bypass
 	kNumberOfParameters=16
 };
+
+//! Private, and for the editor alone: a `const void *` naming the ParaEQ behind
+//! an AudioUnit, to compare and never to follow. Property IDs from 64000 up are
+//! the plug-in's to hand out.
+enum { kParaEQProperty_Instance = 64000 };
+
+//! The instance whose output Calibrate measures the room against. The tap in
+//! paraeq_calibrate.h is one to a process and a host may run several of these.
+extern std::atomic<const void *> ParaEQ_calibrated;
 
 //The high-pass slope is the one control whose number means nothing on its own.
 enum { kNumberOfSlopes = 3 };

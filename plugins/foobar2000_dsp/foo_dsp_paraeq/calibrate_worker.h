@@ -4,12 +4,14 @@
  *
  *  calibrate_dialog.cpp on Windows and calibrate_window_mac.mm on macOS are
  *  the only ones to include this, one to a build. All text is UTF-8.
+ *  calibrate_host.h is what differs between foobar2000 and the Audio Unit,
+ *  which compiles a mirror of this file.
  * ======================================== */
 
 #ifndef FOO_DSP_PARAEQ_CALIBRATE_WORKER_H
 #define FOO_DSP_PARAEQ_CALIBRATE_WORKER_H
 
-#include "stdafx.h"
+#include "calibrate_host.h"
 
 #include "paraeq_calibrate.h"
 #include "womic_capture.h"
@@ -30,12 +32,6 @@
 #include <vector>
 
 namespace paraeq_calib {
-
-//! The microphone last used, so that it is preselected next time. A phone
-//! found on the network is kPhoneId and its address, and is looked for again
-//! when the window opens. Each platform keeps its own configuration.
-static const GUID guid_cfg_device = { 0x7c3e9a51, 0x2d84, 0x4f6b, { 0x9b, 0x1e, 0x5a, 0x0c, 0x8d, 0x47, 0xe2, 0xf3 } };
-static cfg_string cfg_device(guid_cfg_device, "");
 
 static const std::string kPhoneId = "womic:";
 
@@ -110,7 +106,7 @@ private:
     womic_capture::Capture     m_phone;
 };
 
-//! The delay is taken to be at least foobar2000's buffer less this, which
+//! The delay is taken to be at least the host's output buffer less this, which
 //! leaves room for a buffer that is not quite full and loses at most a block
 //! or two after a seek, while it refills.
 const double kSeekMarginSec = 1.0;
@@ -128,7 +124,7 @@ public:
         unsigned    serial = 0;     //!< bumps when the result changes
     };
 
-    //! `bufferSec` is foobar2000's output buffer, which sets how much output
+    //! `bufferSec` is the host's output buffer, 0 if not known, which sets how much output
     //! is kept to search.
     explicit Worker(double bufferSec)
         : m_historySec(historyFor(bufferSec)),
@@ -275,20 +271,6 @@ private:
     std::string m_deviceId;
     Snapshot    m_snap;
 };
-
-//! foobar2000's configured output buffer, in seconds; 0 if it cannot say.
-//! That is the most the DSP chain runs ahead of what is heard, not how far
-//! ahead it is now - after a seek or at the start of playback it is less -
-//! so it sizes the history and is shown, and the search still covers all of it.
-inline double output_buffer_sec()
-{
-    try {
-        const double b = output_manager::get()->getCoreConfig().m_buffer_length;
-        return (b > 0.0 && b < 60.0) ? b : 0.0;
-    } catch (...) {
-        return 0.0;
-    }
-}
 
 } // namespace paraeq_calib
 
