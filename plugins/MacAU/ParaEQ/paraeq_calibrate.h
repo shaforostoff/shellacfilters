@@ -217,7 +217,8 @@ struct Peak {
     double gainDb    = 0.0;    //!< the suggested setting, negative
     double heightDb  = 0.0;    //!< how far the bump stands above the trend
     double heightSd  = 0.0;    //!< how much heightDb and the frequency, in octaves, would
-    double octaveSd  = 0.0;    //!< change from one such walk to another; 0 if not worked out
+    double octaveSd  = 0.0;    //!< change from one such walk to another, no less than either
+                               //!< half of this one is off; 0 if not worked out
 };
 
 //! How far another walk like this one might put a bump, either way: two

@@ -648,6 +648,40 @@ int main()
         }
     }
     {
+        // The bump sits higher at one end of the room than at the other: the
+        // range has to say so, and the walk is not settled.
+        Room room;
+        room.resonance = true;
+        room.freq = 290.0; room.q = 4.0; room.gainDb = 9.0;
+        room.second = true;
+        room.freq2 = 340.0; room.q2 = 4.0; room.gainDb2 = 9.0;
+        room.switchSec = 45.0;
+        room.talkFrom = room.talkTo = 0.0;
+        const Result r = run(room, sec, 15, &ms);
+        print("290 Hz, then 340 Hz", r, ms);
+        if (r.options > 0) printf("    within %.1f Hz and %.2f dB\n", repeatHz(r.option[0]), repeatDb(r.option[0]));
+        ckTrue("the range covers both ends", r.options > 0 && r.option[0].frequency - repeatHz(r.option[0]) <= 295.0
+               && r.option[0].frequency + repeatHz(r.option[0]) >= 335.0);
+        ckTrue("not settled", !r.settled());
+    }
+    {
+        // A hump with the treble rising again beyond it: the trend under it is
+        // not to bend up into a bowl and take the hump's height with it.
+        Room room;
+        room.resonance = true;
+        room.freq = 550.0; room.q = 0.7; room.gainDb = 9.0;
+        room.second = true;
+        room.freq2 = 3600.0; room.q2 = 1.0; room.gainDb2 = 9.0;
+        room.talkFrom = room.talkTo = 0.0;
+        const Result r = run(room, sec, 16, &ms);
+        print("550 Hz Q 0.7 +9 hump, rising treble", r, ms);
+        printOptions(r);
+        const Peak * hump = nullptr;
+        for (int i = 0; i < r.options; ++i) if (r.option[i].q < 1.4) hump = &r.option[i];
+        ckTrue("the hump offered", hump != nullptr);
+        ckTrue("its gain -6 to -10 dB", hump && hump->gainDb <= -6.0 && hump->gainDb >= -10.0);
+    }
+    {
         // A crowd louder than the music: the bump reads low unless the crowd
         // is left out.
         Room room;

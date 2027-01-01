@@ -160,6 +160,11 @@ struct BellFit {
 //! higher than `cHi` - the band's range, which a suggestion never leaves.
 //! False if no positive bell fits. `span` is the fit window either side and
 //! `qMin` the lowest Q index tried.
+//!
+//! Over the wide window the quadratic may bend down, as loudspeakers and
+//! microphones do at the ends, but not up. A broad bell and a bowl under it
+//! all but cancel, so the fit could make both as tall as it liked: a hall's
+//! hump standing 9 dB over its surroundings was read as 14.
 bool fitBell(const std::vector<double> & resp, int jc, int cLo, int cHi, BellFit & best,
              int span = kFitSpan, int qMin = 0, int qMax = kFitQSteps)
 {
@@ -212,6 +217,16 @@ bool fitBell(const std::vector<double> & resp, int jc, int cLo, int cHi, BellFit
                 a[3][3] = ss;
                 a[3][4] = sr;
                 if (!solve4(a)) continue;
+                if (span == kFitSpan && a[2][4] > 0.0) {
+                    // A bowl: again with a straight line.
+                    const double line[4][5] = {
+                        { poly[0][0], poly[0][1], 0.0, s0, poly[0][4] },
+                        { poly[1][0], poly[1][1], 0.0, s1, poly[1][4] },
+                        { 0.0, 0.0, 1.0, 0.0, 0.0 },
+                        { s0, s1, 0.0, ss, sr } };
+                    memcpy(a, line, sizeof a);
+                    if (!solve4(a)) continue;
+                }
                 const double g = a[3][4];
                 if (!(g > 0.0)) continue;
                 double sse = 0.0;
@@ -958,6 +973,43 @@ void spread(size_t blocks, Shape & full, const Response & response)
     }
 }
 
+//! Widens `p`'s spread to at least how far one half of the walk, measured on
+//! its own, puts the same bump. spread() draws two-second blocks as if each
+//! were news, and fits one bell at one Q; but neighbouring blocks share the
+//! music and the spot, and another walk may fit a narrow bell where this one
+//! fitted a wider one beside it. Between separate minutes of the same song in
+//! a hall, spread() alone covered as few as a third of the changes in
+//! frequency; with this, about nine in ten.
+void widenByHalf(Peak & p, const Shape & half)
+{
+    const bool broad = p.q < kNarrowQ;
+    const Peak * same = nullptr;
+    for (int i = 0; i < half.peaks; ++i) {
+        const Peak & h = half.peak[i];
+        if ((h.q < kNarrowQ) != broad || !near(h, p, 1.0 / 3.0)) continue;
+        if (!same || fabs(log2(h.frequency / p.frequency)) < fabs(log2(same->frequency / p.frequency))) same = &h;
+    }
+    double frequency = p.frequency, height = 0.0;
+    if (same) {
+        frequency = same->frequency;
+        height = same->heightDb;
+    } else {
+        // Not among the half's bumps: what is there at that place, if anything.
+        const GridTables & g = gridTables();
+        int cLo = 0, cHi = g.n - 1;
+        while (g.frequency[(size_t)cLo] < kSearchLoHz) ++cLo;
+        while (g.frequency[(size_t)cHi] > kSearchHiHz) --cHi;
+        const int centre = (int)floor(log2(p.frequency / kGridLoHz) * kGridPerOctave + 0.5);
+        BellFit fit;
+        if (fitBell(half.responseDb, centre, cLo, cHi, fit, broad ? kFitSpan : kNarrowFitSpan, broad ? 0 : kNarrowQIndex)) {
+            frequency = g.frequency[(size_t)fit.centre];
+            height = fit.gainDb;
+        }
+    }
+    p.octaveSd = std::max(p.octaveSd, fabs(log2(frequency / p.frequency)));
+    p.heightSd = std::max(p.heightSd, fabs(height - p.heightDb));
+}
+
 void findBumps(Shape & r)
 {
     const GridTables & g = gridTables();
@@ -1225,7 +1277,7 @@ void Analyzer::updateResponse()
     // one for the hump are different things, and only the ear can choose.
     if (full.broadTaller) r.sure = false;
 
-    Peak halfTop[2];
+    int halfTop[2];
     int halves = 0;
     const size_t blocks = m_blockSpectra.size() / (2 * kBins);
     if ((int)blocks >= kMinBlocks) {
@@ -1250,12 +1302,13 @@ void Analyzer::updateResponse()
             } else {
                 analyseSpectra(sx.data(), sy.data(), s);
             }
+            for (int i = 0; i < r.peaks; ++i) widenByHalf(r.peak[i], s);
             if (s.peaks == 0 || s.peak[0].heightDb < kMinSuggestDb) continue;
             int match = -1;
             for (int i = 0; i < r.peaks && match < 0; ++i)
                 if (near(s.peak[0], r.peak[i], 1.0 / 3.0)) match = i;
             if (match < 0) continue;
-            halfTop[halves++] = r.peak[match];
+            halfTop[halves++] = match;
             if (match != 0 && !near(s.peak[0], top, kAgreeOctaves)) r.sure = false;
         }
     }
@@ -1272,7 +1325,7 @@ void Analyzer::updateResponse()
         r.option[r.options++] = p;
     };
     // The halves' choices first, then the rest of the whole walk's bumps.
-    for (int h = 0; h < halves; ++h) offer(halfTop[h]);
+    for (int h = 0; h < halves; ++h) offer(r.peak[halfTop[h]]);
     for (int i = 1; i < r.peaks; ++i) offer(r.peak[i]);
 }
 
