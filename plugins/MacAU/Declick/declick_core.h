@@ -1270,8 +1270,17 @@ public:
     size_t heapBytes() const;
 
 private:
-    void pushOne(double v);
-    void outPush(double v);
+    //! A block on its way down the chain: the audio, its dry counterpart, what
+    //! the repair took from it (before the flank repair), how much of what was
+    //! taken is a loud pop, and the run flags. Each stage replaces it with the
+    //! block that comes out, and returns false while none does.
+    struct Pass {
+        double  y[kBlock], d[kBlock], r[kBlock];
+        float   x[kBlock];
+        uint8_t s[kBlock];
+    };
+    void step();
+    void chain(Pass & p);
     void feedZeros();             //!< `latency` zeros: prime()'s and drain()'s
     //! reset() in parts: the audio path and everything that restarts with it,
     //! and the state a warm start keeps (see beginWarm()).
@@ -1281,18 +1290,14 @@ private:
     //! What endWarm() keeps, from one holder to another: a Channel or a
     //! WarmState either side, which name it alike.
     template <class To, class From> static void copyWarm(To & to, const From & from);
-    //! The dry/wet (or delta) mix of one finished sample, into the output ring.
-    void emitMixed(double y, double d);
-    //! One repaired sample, what the repair took from it (before the flank
-    //! repair), its dry counterpart and its run flag: into the low keep if it
-    //! is on, else the body stage. See Config::lowKeep.
-    void keepPush(double y, double r, double d, uint8_t strong);
+    bool keepStage(Pass & p);           //!< see Config::lowKeep
+    bool bodyStage(Pass & p);           //!< the body, mid, fine and micro stages
+    bool crackleFloorStage(Pass & p);   //!< see Config::crackleFloor
+    bool popStage(Pass & p);            //!< see Config::pop
+    bool noteStage(Pass & p);           //!< see Config::noteKeep
     //! The run of `len` samples from stage sample `a`, peaking at `pk`, has
     //! lowKeepWin samples after it: weigh it, and add its low band to m_kAcc.
     void keepRun(uint64_t a, int len, double pk);
-    //! One repaired sample and its dry counterpart, into the body stage, and
-    //! whether it lies in a run the mid stage counts.
-    void bodyPush(double y, double d, uint8_t strong);
     //! The frame starting at stage sample `start` is complete: transform it,
     //! and cut the one two hops before it.
     void bodyHop(uint64_t start);
@@ -1313,15 +1318,6 @@ private:
     //! The surface key, once per repair block; see Config::surface.
     void surfaceBlock();
     void surfaceKeyNow();
-    //! A finished sample: into the crackle floor stage if it is on, else out.
-    void finishSample(double y, double d);
-    //! A sample past the crackle floor stage: into the low pop stage if it is
-    //! on, else out. Out popLatency samples later. See Config::pop.
-    void popPush(double y, double d);
-    //! A sample past the low pop stage: into the note keep if it is on, else
-    //! out. Out noteKeepLatency samples later. See Config::noteKeep.
-    //! `pop`: how much of what was taken is a loud pop, which never goes back.
-    void notePush(double y, double d, double pop);
     //! The note keep's frame starting at its sample `start` is complete.
     void noteHop(uint64_t start);
     //! The low pop stage's frame is complete; its first sample is low-rate
@@ -1330,9 +1326,6 @@ private:
     //! The slow swing a loud pop leaves, from the frame with the pulses taken
     //! out, into z[kPopTail]; pk is the pulse's peak. See Config::popTail.
     void popTail(int from, double pk, double sig, double * z);
-    //! One finished sample and its dry counterpart, into the crackle floor
-    //! stage; out crackleFloorLatency samples later. See Config::crackleFloor.
-    void crackleFloorPush(double y, double d);
     //! The crackle floor stage's frame starting at its sample `start` is
     //! complete: transform it, and cut the one two hops before it.
     void crackleFloorHop(uint64_t start);

@@ -3020,14 +3020,15 @@ void Channel::configure(const Config & cfg) {
         const int K = cfg.lowKeepHalf, taps = 2 * K + 1;
         const int b = (int)kBlock;
         const size_t D = (size_t)(b * ((K + cfg.lowKeepCap + cfg.lowKeepWin + b - 1) / b));
-        const size_t ring = pow2AtLeast(D + (size_t)taps + 2 * (size_t)cfg.lowKeepWin + (size_t)cfg.lowKeepCap + 2);
+        const size_t ring = pow2AtLeast(D + (size_t)taps + 2 * (size_t)cfg.lowKeepWin + (size_t)cfg.lowKeepCap + (size_t)kBlock);
         m_kMask = ring - 1;
         m_kY.assign(ring, 0.0);
         m_kD.assign(ring, 0.0);
         m_kRm.assign(ring, 0.0);
         m_kAcc.assign(ring, 0.0);
         m_kS.assign(ring, 0);
-        const size_t pend = pow2AtLeast((size_t)cfg.lowKeepWin + (size_t)cfg.lowKeepCap + 4);
+        // A run and the gap after it take two samples or more.
+        const size_t pend = pow2AtLeast((size_t)(cfg.lowKeepWin + cfg.lowKeepCap + b) / 2 + 4);
         m_kPMask = pend - 1;
         m_kPend.assign(pend, KeepRun());
         m_kFir.assign((size_t)taps, 0.0);
@@ -4564,23 +4565,10 @@ void Channel::processBlock() {
     }
 }
 
-void Channel::pushOne(double v) {
+//! The window is full: the block m_pad samples in is repaired, goes down the
+//! chain, and the window moves on by it.
+void Channel::step() {
     const int blk = (int)kBlock;
-    const int capacity = 2 * m_pad + blk;
-
-    if (!finite(v)) v = 0.0;
-    m_win[(size_t)m_fill] = v;
-    m_dry[(size_t)m_fill] = v;
-    m_in[(size_t)m_fill] = v;
-    m_full[(size_t)m_fill] = v;
-    m_flag[(size_t)m_fill] = 0;
-    m_strong[(size_t)m_fill] = 0;
-    m_flAcc[(size_t)m_fill + kBlock] = 0.0;
-    ++m_fill;
-    ++m_seen;
-
-    if (m_fill < capacity) return;
-
     m_bStrong = 0;
     m_cBlk = 0;
     if (m_cfg.shape) shapeBand(m_fill);
@@ -4631,24 +4619,28 @@ void Channel::pushOne(double v) {
         if (m_stHave) {
             m_bBeta = m_bBetaPrev;
             const double * acc = &m_flAcc[(size_t)m_pad];   // window index pad - kBlock
-            for (int i = 0; i < blk; ++i)
-                keepPush(m_stY[(size_t)i] + acc[i], m_stD[(size_t)i] - m_stY[(size_t)i],
-                         m_stD[(size_t)i], m_stS[(size_t)i]);
+            Pass p;
+            for (int i = 0; i < blk; ++i) {
+                p.y[i] = m_stY[(size_t)i] + acc[i];
+                p.r[i] = m_stD[(size_t)i] - m_stY[(size_t)i];
+            }
+            memcpy(p.d, &m_stD[0], sizeof p.d);
+            memcpy(p.s, &m_stS[0], sizeof p.s);
+            chain(p);
             m_bBeta = beta;
         }
-        for (int i = 0; i < blk; ++i) {
-            m_stY[(size_t)i] = m_win[(size_t)(m_pad + i)];
-            m_stD[(size_t)i] = m_dry[(size_t)(m_pad + i)];
-            m_stS[(size_t)i] = m_strong[(size_t)(m_pad + i)];
-        }
+        memcpy(&m_stY[0], &m_win[(size_t)m_pad], sizeof(double) * (size_t)blk);
+        memcpy(&m_stD[0], &m_dry[(size_t)m_pad], sizeof(double) * (size_t)blk);
+        memcpy(&m_stS[0], &m_strong[(size_t)m_pad], (size_t)blk);
         m_stHave = true;
         m_bBetaPrev = beta;
     } else if (back) {
-        for (int i = 0; i < blk; ++i) {
-            keepPush(m_win[(size_t)(m_pad + i)],
-                     m_dry[(size_t)(m_pad + i)] - m_win[(size_t)(m_pad + i)],
-                     m_dry[(size_t)(m_pad + i)], m_strong[(size_t)(m_pad + i)]);
-        }
+        Pass p;
+        memcpy(p.y, &m_win[(size_t)m_pad], sizeof p.y);
+        memcpy(p.d, &m_dry[(size_t)m_pad], sizeof p.d);
+        memcpy(p.s, &m_strong[(size_t)m_pad], sizeof p.s);
+        for (int i = 0; i < blk; ++i) p.r[i] = p.d[i] - p.y[i];
+        chain(p);
     }
 
     // Slide along by one block, keeping the repairs that reached past its end.
@@ -4671,63 +4663,77 @@ void Channel::pushOne(double v) {
     if (m_tailFrom < (1 << 30)) m_tailFrom -= blk;
 }
 
-void Channel::emitMixed(double y, double d) {
+//! The stages behind the repair, a block at a time. Each holds its samples back
+//! by whole blocks, so it always starts on a multiple of kBlock: a block is one
+//! piece of its rings, and what comes out is a whole block or, until the delay
+//! has filled, none. A sample is only out once no later frame can change it, so
+//! the frames that end inside a block can all be done before any of it leaves.
+void Channel::chain(Pass & p) {
+    if (m_cfg.lowKeep && !keepStage(p)) return;
+    if (m_cfg.body && !bodyStage(p)) return;
+    if (m_cfg.crackleFloor && !crackleFloorStage(p)) return;
+    if (!m_cfg.pop) memset(p.x, 0, sizeof p.x);
+    else if (!popStage(p)) return;
+    if (m_cfg.noteKeep && !noteStage(p)) return;
     if (m_warming) return;      // a warm pass's output is held back
-    const double wet = m_cfg.wet;
-    if (m_cfg.delta) {
-        outPush(wet * (d - y));             // d - (wet * y + dry * d)
-    } else {
-        outPush(wet * y + (1.0 - wet) * d);
-    }
+
+    // The dry/wet mix, or the delta.
+    const double wet = m_cfg.wet, dry = 1.0 - wet;
+    if (m_cfg.delta) for (int i = 0; i < (int)kBlock; ++i) p.y[i] = wet * (p.d[i] - p.y[i]);
+    else             for (int i = 0; i < (int)kBlock; ++i) p.y[i] = wet * p.y[i] + dry * p.d[i];
+    while (m_out.size() - m_outCount < (size_t)kBlock) growOut();
+    size_t w = m_outHead + m_outCount;
+    if (w >= m_out.size()) w -= m_out.size();
+    const size_t n1 = (m_out.size() - w < (size_t)kBlock) ? m_out.size() - w : (size_t)kBlock;
+    memcpy(&m_out[w], p.y, sizeof(double) * n1);
+    memcpy(&m_out[0], p.y + n1, sizeof(double) * ((size_t)kBlock - n1));
+    m_outCount += (size_t)kBlock;
 }
 
-//! Every sample comes out Config::lowKeepLatency samples after it went in. A
-//! run is a stretch where r is not zero, cut at lowKeepCap; it waits in
-//! m_kPend until the lowKeepWin samples after it are in, and keepRun() then
-//! adds its low band to m_kAcc, half a filter either side of it. So a sample
-//! is final lowKeepHalf + lowKeepCap + lowKeepWin after it went in.
-void Channel::keepPush(double y, double r, double d, uint8_t strong) {
-    if (!m_cfg.lowKeep) {
-        bodyPush(y, d, strong);
-        return;
-    }
-    const uint64_t t = m_kT++;
-    const size_t mask = m_kMask;
-    const size_t i = (size_t)t & mask;
-    m_kY[i] = y;
-    m_kD[i] = d;
-    m_kRm[i] = r;
-    m_kS[i] = strong;
-    m_kAcc[(size_t)(t + (uint64_t)m_cfg.lowKeepHalf) & mask] = 0.0;   // first use of that slot
+//! Out Config::lowKeepLatency samples later. A run is a stretch where r is not
+//! zero, cut at lowKeepCap; it waits in m_kPend until the lowKeepWin samples
+//! after it are in, and keepRun() then adds its low band to m_kAcc, half a
+//! filter either side of it. So a sample is final lowKeepHalf + lowKeepCap +
+//! lowKeepWin after it went in.
+bool Channel::keepStage(Pass & p) {
+    const uint64_t t = m_kT, D = (uint64_t)m_cfg.lowKeepLatency;
+    const size_t mask = m_kMask, i0 = (size_t)t & mask;
+    memcpy(&m_kY[i0], p.y, sizeof p.y);
+    memcpy(&m_kD[i0], p.d, sizeof p.d);
+    memcpy(&m_kRm[i0], p.r, sizeof p.r);
+    memcpy(&m_kS[i0], p.s, sizeof p.s);
+    for (size_t i = 0; i < (size_t)kBlock; ++i)     // first use of these slots
+        m_kAcc[(size_t)(t + (uint64_t)m_cfg.lowKeepHalf + i) & mask] = 0.0;
+    m_kT = t + (uint64_t)kBlock;
 
-    bool close = false;
-    if (r != 0.0) {
-        if (m_kLen == 0) { m_kStart = t; m_kPeak = 0.0; }
-        ++m_kLen;
-        const double a = fabs(r);
-        if (a > m_kPeak) m_kPeak = a;
-        close = (m_kLen >= m_cfg.lowKeepCap);
-    } else {
-        close = (m_kLen > 0);
-    }
-    if (close) {
+    for (int i = 0; i < (int)kBlock; ++i) {
+        bool close;
+        if (p.r[i] != 0.0) {
+            if (m_kLen == 0) { m_kStart = t + (uint64_t)i; m_kPeak = 0.0; }
+            ++m_kLen;
+            m_kPeak = dmax(m_kPeak, fabs(p.r[i]));
+            close = (m_kLen >= m_cfg.lowKeepCap);
+        } else {
+            close = (m_kLen > 0);
+        }
+        if (!close) continue;
         KeepRun & q = m_kPend[m_kTail & m_kPMask];
         q.a = m_kStart; q.len = m_kLen; q.pk = m_kPeak;
         ++m_kTail;
         m_kLen = 0;
     }
-    const uint64_t W = (uint64_t)m_cfg.lowKeepWin;
-    while (m_kHead != m_kTail) {
+    for (; m_kHead != m_kTail; ++m_kHead) {
         const KeepRun & q = m_kPend[m_kHead & m_kPMask];
-        if (q.a + (uint64_t)q.len + W > t + 1) break;
+        if (q.a + (uint64_t)q.len + (uint64_t)m_cfg.lowKeepWin > m_kT) break;
         keepRun(q.a, q.len, q.pk);
-        ++m_kHead;
     }
-    const uint64_t D = (uint64_t)m_cfg.lowKeepLatency;
-    if (t >= D) {
-        const size_t u = (size_t)(t - D) & mask;
-        bodyPush(m_kY[u] + m_kAcc[u], m_kD[u], m_kS[u]);
-    }
+    if (t < D) return false;
+    const size_t u = (size_t)(t - D) & mask;
+    const double * y = &m_kY[u], * a = &m_kAcc[u];
+    for (int i = 0; i < (int)kBlock; ++i) p.y[i] = y[i] + a[i];
+    memcpy(p.d, &m_kD[u], sizeof p.d);
+    memcpy(p.s, &m_kS[u], sizeof p.s);
+    return true;
 }
 
 void Channel::keepRun(uint64_t a, int len, double pk) {
@@ -4774,122 +4780,118 @@ void Channel::keepRun(uint64_t a, int len, double pk) {
     }
 }
 
-//! Every sample comes out Config::bodyLatency samples after it went in. The
-//! removal for it is final by then: the last frame covering it is cut when
-//! the frame two hops later arrives.
-void Channel::bodyPush(double y, double d, uint8_t strong) {
-    if (!m_cfg.body) {
-        finishSample(y, d);
-        return;
-    }
-    const uint64_t t = m_bT++;
-    const size_t i = (size_t)t & m_bMask;
-    m_bY[i] = y;
-    m_bD[i] = d;
-    m_bR[i] = 0.0;              // no frame has reached it yet
-    m_fR[i] = 0.0;
-    {                           // the mid stage's run flag for this hop
-        uint8_t & r = m_dRun[(size_t)(t >> m_fHShift) & m_dRunMask];
-        r = ((t & (uint64_t)(m_fH - 1)) == 0) ? strong : (uint8_t)(r | strong);
-        float & am = m_dAmp[(size_t)(t >> m_fHShift) & m_dRunMask];
-        if ((t & (uint64_t)(m_fH - 1)) == 0) am = 0.0f;
-        if (strong) {
-            const float v = (float)fabs(d - y);
-            if (v > am) am = v;
+//! Out Config::bodyLatency samples later. The removal for a sample is final by
+//! then: the last frame covering it is cut when the frame two hops later
+//! arrives.
+bool Channel::bodyStage(Pass & p) {
+    const uint64_t t = m_bT, end = t + (uint64_t)kBlock, D = (uint64_t)m_cfg.bodyLatency;
+    const size_t mask = m_bMask, i0 = (size_t)t & mask;
+    memcpy(&m_bY[i0], p.y, sizeof p.y);
+    memcpy(&m_bD[i0], p.d, sizeof p.d);
+    memset(&m_bR[i0], 0, sizeof p.y);       // no frame has reached them yet
+    memset(&m_fR[i0], 0, sizeof p.y);
+
+    // From one fine hop, or frame of any of the three, to the next.
+    while (m_bT < end) {
+        const uint64_t at = m_bT, hop = (uint64_t)m_fH;
+        uint64_t to = (at | (hop - 1)) + 1;
+        if (m_bNextHop < to) to = m_bNextHop;
+        if (m_fNextHop < to) to = m_fNextHop;
+        if (m_mNextHop + m_mLag < to) to = m_mNextHop + m_mLag;
+        if (end < to) to = end;
+        {                                   // the mid stage's run flag for this hop
+            const size_t h = (size_t)(at >> m_fHShift) & m_dRunMask;
+            if ((at & (hop - 1)) == 0) { m_dRun[h] = 0; m_dAmp[h] = 0.0f; }
+            for (int i = (int)(at - t); i < (int)(to - t); ++i) {
+                if (!p.s[i]) continue;
+                m_dRun[h] = (uint8_t)(m_dRun[h] | p.s[i]);
+                const float v = (float)fabs(p.d[i] - p.y[i]);
+                if (v > m_dAmp[h]) m_dAmp[h] = v;
+            }
         }
-    }
-    const uint64_t N = (uint64_t)m_bN;
-    if (t + 1 == m_bNextHop) {
-        m_bNextHop += (uint64_t)m_bH;
-        bodyHop(t + 1 - N);
-    }
-    if (t + 1 == m_fNextHop) {
-        m_fNextHop += (uint64_t)m_fH;
-        if (m_cfg.fine) fineHop(t + 1 - (uint64_t)m_fN);
-        else m_fHist = 0;
-    }
-    // The micro stage runs m_mLag behind: on the samples whose fine removal
-    // is final. Its count advances whether or not it is on, as the others do.
-    if (t >= m_mLag) {
-        const uint64_t tm = t - m_mLag;
-        if (tm + 1 == m_mNextHop) {
+        m_bT = to;
+        if (to == m_bNextHop) {
+            m_bNextHop += (uint64_t)m_bH;
+            bodyHop(to - (uint64_t)m_bN);
+        }
+        if (to == m_fNextHop) {
+            m_fNextHop += (uint64_t)m_fH;
+            if (m_cfg.fine) fineHop(to - (uint64_t)m_fN);
+            else m_fHist = 0;
+        }
+        // The micro stage runs m_mLag behind: on the samples whose fine removal
+        // is final. Its count advances whether or not it is on, as the others do.
+        if (to == m_mNextHop + m_mLag) {
+            const uint64_t start = m_mNextHop - (uint64_t)m_mN;
             m_mNextHop += (uint64_t)m_mH;
-            if (m_cfg.micro && m_cfg.fine) microHop(tm + 1 - (uint64_t)m_mN);
+            if (m_cfg.micro && m_cfg.fine) microHop(start);
             else m_mHist = 0;
         }
     }
-    const uint64_t D = (uint64_t)m_cfg.bodyLatency;
-    if (t >= D) {
-        const size_t u = (size_t)(t - D) & m_bMask;
-        finishSample(m_bY[u] - m_bR[u], m_bD[u]);
-    }
+    if (t < D) return false;
+    const size_t u = (size_t)(t - D) & mask;
+    const double * y = &m_bY[u], * r = &m_bR[u];
+    for (int i = 0; i < (int)kBlock; ++i) p.y[i] = y[i] - r[i];
+    memcpy(p.d, &m_bD[u], sizeof p.d);
+    return true;
 }
 
-void Channel::finishSample(double y, double d) {
-    if (m_cfg.crackleFloor) crackleFloorPush(y, d);
-    else popPush(y, d);
+//! Out Config::crackleFloorLatency samples later, as in bodyStage(): the last
+//! frame covering a sample is cut two hops later.
+bool Channel::crackleFloorStage(Pass & p) {
+    const uint64_t t = m_nT, end = t + (uint64_t)kBlock, D = (uint64_t)m_cfg.crackleFloorLatency;
+    const size_t i0 = (size_t)t & m_nMask;
+    memcpy(&m_nY[i0], p.y, sizeof p.y);
+    memcpy(&m_nD[i0], p.d, sizeof p.d);
+    memset(&m_nR[i0], 0, sizeof p.y);
+    for (; m_nNextHop <= end; m_nNextHop += (uint64_t)m_nH) {
+        m_nT = m_nNextHop;
+        crackleFloorHop(m_nT - (uint64_t)m_nN);
+    }
+    m_nT = end;
+    if (t < D) return false;
+    const size_t u = (size_t)(t - D) & m_nMask;
+    const double * y = &m_nY[u], * r = &m_nR[u];
+    for (int i = 0; i < (int)kBlock; ++i) p.y[i] = y[i] - r[i];
+    memcpy(p.d, &m_nD[u], sizeof p.d);
+    return true;
 }
 
-//! Every sample comes out Config::crackleFloorLatency samples after it went in,
-//! as in bodyPush(): the last frame covering it is cut two hops later.
-void Channel::crackleFloorPush(double y, double d) {
-    const uint64_t t = m_nT++;
-    const size_t i = (size_t)t & m_nMask;
-    m_nY[i] = y;
-    m_nD[i] = d;
-    m_nR[i] = 0.0;
-    if (t + 1 == m_nNextHop) {
-        m_nNextHop += (uint64_t)m_nH;
-        crackleFloorHop(t + 1 - (uint64_t)m_nN);
-    }
-    const uint64_t D = (uint64_t)m_cfg.crackleFloorLatency;
-    if (t >= D) {
-        const size_t u = (size_t)(t - D) & m_nMask;
-        popPush(m_nY[u] - m_nR[u], m_nD[u]);
-    }
-}
-
-//! Every sample comes out Config::popLatency samples after it went in. A
-//! low-rate sample is the filter's output centred on every popD-th input, so
-//! it exists half a filter after that input; a frame is decided when its last
-//! one does. See Config::pop.
-void Channel::popPush(double y, double d) {
-    if (!m_cfg.pop) {
-        notePush(y, d, 0.0);
-        return;
-    }
-    const uint64_t t = m_pT++;
-    const size_t mask = m_pMask;
-    const size_t i = (size_t)t & mask;
-    m_pY[i] = y;
-    m_pDry[i] = d;
-    m_pR[i] = 0.0;
-    m_pX[i] = 0.0f;
+//! Out Config::popLatency samples later. A low-rate sample is the filter's
+//! output centred on every popD-th input, so it exists half a filter after
+//! that input; a frame is decided when its last one does. See Config::pop.
+bool Channel::popStage(Pass & p) {
+    const uint64_t t = m_pT, end = t + (uint64_t)kBlock, D = (uint64_t)m_cfg.popLatency;
     const uint64_t half = (uint64_t)m_pHalf;
-    if (t == m_pNext) {         // t >= half and t - half a multiple of popD
-        m_pNext += (uint64_t)m_pD;
-        // Centred on t - half; before the stream's start the ring holds zeros.
+    const size_t mask = m_pMask, i0 = (size_t)t & mask;
+    memcpy(&m_pY[i0], p.y, sizeof p.y);
+    memcpy(&m_pDry[i0], p.d, sizeof p.d);
+    memset(&m_pR[i0], 0, sizeof p.y);
+    memset(&m_pX[i0], 0, sizeof p.x);
+    m_pT = end;
+    for (; m_pNext < end; m_pNext += (uint64_t)m_pD) {
+        const uint64_t at = m_pNext;        // at - half is a multiple of popD
+        // Centred on at - half; before the stream's start the ring holds zeros.
         const double * f = &m_pFir[0];
         const double * ry = &m_pY[0];
         const int taps = 2 * m_pHalf + 1;
-        const size_t first = (size_t)(t - 2 * half) & mask;   // may wrap below zero: masked
+        const size_t first = (size_t)(at - 2 * half) & mask;   // may wrap below zero: masked
         const size_t room = mask + 1 - first;
         const int n1 = (room < (size_t)taps) ? (int)room : taps;
         double a0, a1;
         g_kernels->dot2(f, ry + first, n1, f + n1, ry, taps - n1, &a0, &a1);
-        const double a = a0 + a1;
         if (m_cfg.popClickT > 0.0) {
             // The largest thing the stages before took from the popD inputs
             // this low-rate sample stands for. See Config::popClickT.
             const double * rd = &m_pDry[0];
             double c = 0.0;
             for (int k = 0; k < m_pD; ++k) {
-                const size_t u = (size_t)(t - half - (uint64_t)k) & mask;
+                const size_t u = (size_t)(at - half - (uint64_t)k) & mask;
                 c = dmax(c, fabs(rd[u] - ry[u]));
             }
             m_pClk[(size_t)m_pFill] = (float)c;
         }
-        m_pLow[(size_t)m_pFill++] = a;
+        m_pLow[(size_t)m_pFill++] = a0 + a1;
         if (m_pFill == (int)kPopN) {
             popFrame(m_pJ0);
             memmove(&m_pLow[0], &m_pLow[(size_t)kPopH], sizeof(double) * (size_t)(kPopN - kPopH));
@@ -4898,33 +4900,37 @@ void Channel::popPush(double y, double d) {
             m_pJ0 += (int64_t)kPopH;
         }
     }
-    const uint64_t D = (uint64_t)m_cfg.popLatency;
-    if (t >= D) {
-        const size_t u = (size_t)(t - D) & mask;
-        notePush(m_pY[u] - m_pR[u], m_pDry[u], (double)m_pX[u]);
-    }
+    if (t < D) return false;
+    const size_t u = (size_t)(t - D) & mask;
+    const double * y = &m_pY[u], * r = &m_pR[u];
+    for (int i = 0; i < (int)kBlock; ++i) p.y[i] = y[i] - r[i];
+    memcpy(p.d, &m_pDry[u], sizeof p.d);
+    memcpy(p.x, &m_pX[u], sizeof p.x);
+    return true;
 }
 
-//! Every sample comes out Config::noteKeepLatency samples after it went in.
-void Channel::notePush(double y, double d, double pop) {
-    if (!m_cfg.noteKeep) {
-        emitMixed(y, d);
-        return;
+//! Out Config::noteKeepLatency samples later. The rings hold N, the delay
+//! itself, and a hop is whole blocks: the slots' samples go out, final since
+//! the last hop, as these come in.
+bool Channel::noteStage(Pass & p) {
+    const uint64_t t = m_vT;
+    const size_t i0 = (size_t)t & m_vMask;
+    double * y = &m_vY[i0], * d = &m_vD[i0], * r = &m_vR[i0];
+    for (int i = 0; i < (int)kBlock; ++i) {
+        const double wasY = y[i] + r[i], wasD = d[i];
+        y[i] = p.y[i];
+        d[i] = p.d[i];
+        r[i] = 0.0;                 // no frame has reached it yet
+        p.y[i] = wasY;
+        p.d[i] = wasD;
     }
-    const uint64_t t = m_vT++;
-    const size_t mask = m_vMask, i = (size_t)t & mask;
-    // The rings hold N, the delay itself: the slot's sample goes out, final
-    // since the last hop, as this one comes in.
-    const double wasY = m_vY[i] + m_vR[i], wasD = m_vD[i];
-    m_vY[i] = y;
-    m_vD[i] = d;
-    m_vX[i] = (float)pop;
-    m_vR[i] = 0.0;              // no frame has reached it yet
-    if (t >= (uint64_t)m_cfg.noteKeepLatency) emitMixed(wasY, wasD);
-    if (t + 1 == m_vNextHop) {
+    memcpy(&m_vX[i0], p.x, sizeof p.x);
+    m_vT = t + (uint64_t)kBlock;
+    if (m_vT == m_vNextHop) {
         m_vNextHop += (uint64_t)(m_cfg.noteKeepN / 2);
-        if (!m_warming || m_hBands > 0) noteHop(t + 1 - (uint64_t)m_cfg.noteKeepN);
+        if (!m_warming || m_hBands > 0) noteHop(m_vT - (uint64_t)m_cfg.noteKeepN);
     }
+    return t >= (uint64_t)m_cfg.noteKeepLatency;
 }
 
 //! The bed of every band in this frame, into its history, and from that how
@@ -6559,15 +6565,26 @@ void Channel::microHop(uint64_t start) {
 
 template<typename Sample>
 void Channel::push(const Sample * in, size_t frames, size_t stride) {
-    for (size_t i = 0; i < frames; ++i) pushOne((double)in[i * stride]);
-}
-
-void Channel::outPush(double v) {
-    if (m_outCount >= m_out.size()) growOut();
-    size_t w = m_outHead + m_outCount;
-    if (w >= m_out.size()) w -= m_out.size();
-    m_out[w] = v;
-    ++m_outCount;
+    const int capacity = 2 * m_pad + (int)kBlock;
+    while (frames > 0) {
+        const size_t at = (size_t)m_fill, room = (size_t)(capacity - m_fill);
+        const size_t n = (frames < room) ? frames : room;
+        for (size_t i = 0; i < n; ++i) {
+            const double v = (double)in[i * stride];
+            m_win[at + i] = finite(v) ? v : 0.0;
+        }
+        memcpy(&m_dry[at], &m_win[at], sizeof(double) * n);
+        memcpy(&m_in[at], &m_win[at], sizeof(double) * n);
+        memcpy(&m_full[at], &m_win[at], sizeof(double) * n);
+        memset(&m_flag[at], 0, n);
+        memset(&m_strong[at], 0, n);
+        memset(&m_flAcc[at + (size_t)kBlock], 0, sizeof(double) * n);
+        m_fill += (int)n;
+        m_seen += n;
+        in += n * stride;
+        frames -= n;
+        if (m_fill == capacity) step();
+    }
 }
 
 //! Only reachable by pushing more than Config::maxBlock between pulls. Doubling
@@ -6599,7 +6616,8 @@ void Channel::pull(Sample * out, size_t frames, size_t stride) {
 }
 
 void Channel::feedZeros() {
-    for (int i = 0; i < m_cfg.latency; ++i) pushOne(0.0);
+    const double zero = 0.0;
+    push(&zero, (size_t)m_cfg.latency, 0);
 }
 
 void Channel::drain() {
