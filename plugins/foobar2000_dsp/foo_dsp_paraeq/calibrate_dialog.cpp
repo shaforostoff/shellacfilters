@@ -196,6 +196,8 @@ void update_text(HWND dlg, cal_state * st)
     } else if (r.ready()) {
         result = format(L"Not sure which bump is the room's main one: %d candidates, tallest first. "
                         L"Try each by ear - pick one, Apply, listen.", r.options);
+    } else if (r.matched >= paraeq_calib::kMinBlocks && r.unsteady) {
+        result = L"There may be a bump, but it does not stand clear of the noise yet. Keep walking, or play louder.";
     } else if (r.matched >= paraeq_calib::kMinBlocks) {
         result = L"No bump between 200 Hz and 3 kHz stands out: this room needs no Reverb cut.";
     } else if (s.capturing) {
@@ -401,6 +403,8 @@ INT_PTR CALLBACK cal_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
         SetWindowLongPtr(dlg, GWLP_USERDATA, (LONG_PTR)st);
         st->bufferSec = output_buffer_sec();
         st->worker.reset(new Worker(st->bufferSec));
+        CheckDlgButton(dlg, IDC_CAL_NOISE, remembered_ignore_noise() ? BST_CHECKED : BST_UNCHECKED);
+        st->worker->setIgnoreNoise(remembered_ignore_noise());
         fill_devices(dlg, st);
         SendDlgItemMessageW(dlg, IDC_CAL_ADDRESS, EM_SETLIMITTEXT, 15, 0);
         // Unasked only for somebody who uses a phone.
@@ -448,6 +452,15 @@ INT_PTR CALLBACK cal_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
     case WM_COMMAND:
         if (st == nullptr) break;
         switch (LOWORD(wp)) {
+        case IDC_CAL_NOISE:
+            if (HIWORD(wp) == BN_CLICKED) {
+                const bool on = IsDlgButtonChecked(dlg, IDC_CAL_NOISE) == BST_CHECKED;
+                remember_ignore_noise(on);
+                st->worker->setIgnoreNoise(on);
+                return TRUE;
+            }
+            break;
+
         case IDC_CAL_START:
             if (HIWORD(wp) == BN_CLICKED) {
                 if (st->running) {

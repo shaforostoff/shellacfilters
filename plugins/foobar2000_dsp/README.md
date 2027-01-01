@@ -3602,6 +3602,17 @@ Because the output is measured after the equaliser, a cut already on the band
 does not hide the bump, and calibrating again gives the same answer. Other DSPs
 after Parametric EQ in the chain are measured as part of the room.
 
+**Ignore noise in the room**, off by default, is for measuring with people in
+the room. Normally everything the microphone hears counts as the room, so a
+crowd fills in around a bump and it reads too small: in simulated halls with the
+crowd 6 dB louder than the music, an 8 dB bump read as about 4. With the option
+on, each frequency band's level over time is split into the part that follows
+the music and the part that does not, and only the first is used. What is left
+is a rougher curve, so a bump is suggested only if it also shows when the
+measurement is made up again from random picks of its own blocks; until then the
+window says to keep walking. It can be switched at any time, also after the
+walk, to compare the two. In a quiet room both give the same.
+
 **A phone with WO Mic.** Start the app's server on the phone, with Wi-Fi as the
 transport, and press **Find phone**: the phone joins the microphone list, and
 neither WO Mic Client nor its virtual device is needed. The app does not

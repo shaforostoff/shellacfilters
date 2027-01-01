@@ -56,8 +56,8 @@ const double kPlotLoHz = paraeq_calib::kGridLoHz;
 const double kPlotHiHz = paraeq_calib::kGridHiHz;
 const double kPlotDb = 15.0;
 
-const CGFloat kW = 660.0, kH = 596.0, kM = 16.0, kRow = 28.0, kGap = 8.0;
-const CGFloat kStatusH = 76.0, kResultH = 52.0;
+const CGFloat kW = 660.0, kH = 622.0, kM = 16.0, kRow = 28.0, kGap = 8.0;
+const CGFloat kStatusH = 76.0, kResultH = 52.0, kCheckH = 18.0;
 
 } // anonymous namespace
 
@@ -225,6 +225,7 @@ const CGFloat kStatusH = 76.0, kResultH = 52.0;
     NSTextField *   _address;
     NSTextField *   _findStatus;
     NSButton *      _find;
+    NSButton *      _ignoreNoise;
     NSTextField *   _status;
     FooDspParaEQCalibratePlot * _plot;
     NSTextField *   _resultText;
@@ -243,7 +244,7 @@ const CGFloat kStatusH = 76.0, kResultH = 52.0;
         _drawnSerial = ~0u;
         w.title = @"Calibrate Reverb cut to the room";
         w.releasedWhenClosed = NO;
-        w.contentMinSize = NSMakeSize(600.0, 456.0);
+        w.contentMinSize = NSMakeSize(600.0, 482.0);
         w.delegate = self;
         [self buildContent];
     }
@@ -314,9 +315,17 @@ const CGFloat kStatusH = 76.0, kResultH = 52.0;
     _findStatus.autoresizingMask = NSViewWidthSizable | NSViewMinYMargin;
     [root addSubview:_findStatus];
 
+    _ignoreNoise = [NSButton checkboxWithTitle:@"Ignore noise in the room, such as people talking"
+                                        target:self action:@selector(ignoreNoiseChanged:)];
+    const CGFloat noiseTop = phoneTop - kGap - kCheckH;
+    _ignoreNoise.frame = NSMakeRect(kM, noiseTop, kW - 2 * kM, kCheckH);
+    _ignoreNoise.autoresizingMask = NSViewWidthSizable | NSViewMinYMargin;
+    _ignoreNoise.toolTip = @"Measures only what follows the music. Can be switched after the walk, to compare.";
+    [root addSubview:_ignoreNoise];
+
     // Status, under it.
     _status = [self wrappingLabel];
-    _status.frame = NSMakeRect(kM, phoneTop - kGap - kStatusH, kW - 2 * kM, kStatusH);
+    _status.frame = NSMakeRect(kM, noiseTop - kGap - kStatusH, kW - 2 * kM, kStatusH);
     _status.autoresizingMask = NSViewWidthSizable | NSViewMinYMargin;
     [root addSubview:_status];
 
@@ -359,6 +368,8 @@ const CGFloat kStatusH = 76.0, kResultH = 52.0;
     if (!_worker) {
         _bufferSec = output_buffer_sec();
         _worker.reset(new Worker(_bufferSec));
+        _ignoreNoise.state = remembered_ignore_noise() ? NSControlStateValueOn : NSControlStateValueOff;
+        _worker->setIgnoreNoise(remembered_ignore_noise());
         [self fillDevices];
         [self setRunning:NO];
         _address.hidden = YES;
@@ -426,6 +437,12 @@ const CGFloat kStatusH = 76.0, kResultH = 52.0;
     if (!_devices.empty()) [_device selectItemAtIndex:sel < 0 ? 0 : sel];
     _start.enabled = !_asking && (_running || !_devices.empty());
     _device.enabled = !_running && !_devices.empty();
+}
+
+- (void)ignoreNoiseChanged:(id)sender {
+    const bool on = _ignoreNoise.state == NSControlStateValueOn;
+    remember_ignore_noise(on);
+    if (_worker) _worker->setIgnoreNoise(on);
 }
 
 - (void)deviceChanged:(id)sender {
@@ -591,6 +608,8 @@ const CGFloat kStatusH = 76.0, kResultH = 52.0;
     } else if (r.ready()) {
         [result appendFormat:@"Not sure which bump is the room's main one: %d candidates, tallest first. "
                               "Try each by ear - pick one, Apply, listen.", r.options];
+    } else if (r.matched >= paraeq_calib::kMinBlocks && r.unsteady) {
+        [result appendString:@"There may be a bump, but it does not stand clear of the noise yet. Keep walking, or play louder."];
     } else if (r.matched >= paraeq_calib::kMinBlocks) {
         [result appendString:@"No bump between 200 Hz and 3 kHz stands out: this room needs no Reverb cut."];
     } else if (s.capturing) {

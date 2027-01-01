@@ -30,6 +30,13 @@ static cfg_string cfg_device(guid_cfg_device, "");
 inline std::string remembered_device() { return cfg_device.get().c_str(); }
 inline void remember_device(const std::string & id) { cfg_device = id.c_str(); }
 
+//! Whether the noise in the room is left out, see Analyzer::setSeparate().
+static const GUID guid_cfg_ignore_noise = { 0xd9866e45, 0xdda7, 0x40f3, { 0xb4, 0x3a, 0xe9, 0x56, 0xfe, 0xb4, 0x5b, 0x07 } };
+static cfg_bool cfg_ignore_noise(guid_cfg_ignore_noise, false);
+
+inline bool remembered_ignore_noise() { return cfg_ignore_noise; }
+inline void remember_ignore_noise(bool on) { cfg_ignore_noise = on; }
+
 //! foobar2000's configured output buffer, in seconds; 0 if it cannot say.
 //! That is the most the DSP chain runs ahead of what is heard, not how far
 //! ahead it is now - after a seek or at the start of playback it is less -

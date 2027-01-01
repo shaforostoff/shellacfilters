@@ -40,5 +40,6 @@
 #define IDC_CAL_ADDRESS             4108
 #define IDC_CAL_FIND                4109
 #define IDC_CAL_FIND_STATUS         4110
+#define IDC_CAL_NOISE               4111
 
 #endif // FOO_DSP_PARAEQ_RESOURCE_H

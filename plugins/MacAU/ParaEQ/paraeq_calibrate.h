@@ -159,6 +159,11 @@ const double kMinMicDb = -80.0;
 //! worth taking out stands well above that.
 const double kMinSuggestDb = 3.0;
 
+//! With the noise taken out, a bump has to stand this many of its own standard
+//! deviations tall. In simulated halls with the crowd 6 dB over the music, real
+//! +8 dB bumps stood at 4.8 or more and chance ones at 3.1 or less.
+const double kMinSteady = 4.0;
+
 //! Unsure, and offering several frequencies, when the runner-up bump is at
 //! least this fraction of the tallest one's height...
 const double kAmbiguousRatio = 0.75;
@@ -207,6 +212,8 @@ struct Peak {
     double q         = 1.0;    //!< as the band's Q control means it
     double gainDb    = 0.0;    //!< the suggested setting, negative
     double heightDb  = 0.0;    //!< how far the bump stands above the trend
+    double heightSd  = 0.0;    //!< how much heightDb and the frequency, in octaves, would
+    double octaveSd  = 0.0;    //!< change from one such walk to another; 0 if not worked out
 };
 
 struct Result {
@@ -231,6 +238,10 @@ struct Result {
     //! Every bump found, tallest first.
     int  peaks = 0;
     Peak peak[kMaxPeaks];
+
+    //! With setSeparate(): a bump tall enough to suggest was left out for not
+    //! being steady enough yet, or the noise hides the room altogether.
+    bool unsteady = false;
 
     //! What is offered as the Reverb cut. One option when the measurement is
     //! sure of the main bump; when it is not, up to three, the tallest first,
@@ -277,10 +288,18 @@ public:
     //! those blocks are better lost than matched wrongly.
     void setMinLag(double sec) { m_minLagSec = sec > 0.0 ? sec : 0.0; }
 
+    //! Leave what does not follow the output - a crowd, a fan - out of the
+    //! measurement, see fitRoom() in the .cpp, rather than take all the
+    //! microphone hears for the room. Takes effect on what has been measured
+    //! already: every block is kept in the form this needs.
+    void setSeparate(bool on);
+    bool separate() const { return m_separate; }
+
 private:
     void analyseBlock();
     long evidenceLag(size_t dLo, size_t dHi, double rms);
     void updateResponse();
+    void keepFrames(size_t best);
 
     Resampler m_outRs, m_micRs;
     std::vector<float> m_scratch;
@@ -298,7 +317,7 @@ private:
     int m_evidenceBlocks = 0;
     std::vector<double> m_evidenceSum;  //!< scratch
 
-    Fft m_corrFft, m_frameFft;
+    Fft m_corrFft, m_frameFft, m_modelFft;
     std::vector<double> m_re, m_im;
     std::vector<double> m_window;
 
@@ -307,6 +326,10 @@ private:
     //! Each matched block's two normalised spectra, kBins each, in order, so
     //! the two halves of the walk can be measured apart. 16 KB a block.
     std::vector<float> m_blockSpectra;
+
+    //! Each matched block's band powers frame by frame, for fitRoom().
+    bool m_separate = false;
+    std::vector<float> m_blockFrames;
 
     Result m_result;
 };

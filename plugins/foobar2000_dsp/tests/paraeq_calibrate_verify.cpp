@@ -218,7 +218,9 @@ static double rmsOf(const std::vector<float> & x)
 }
 
 //! `lateMatched`, if given, counts the matches after room.jumpSec at the new delay.
-static Result run(const Room & room, double sec, uint64_t seed, double * msPerBlock, int * lateMatched = nullptr)
+//! `ignoring`, if given, gets the same walk's result with the noise left out.
+static Result run(const Room & room, double sec, uint64_t seed, double * msPerBlock, int * lateMatched = nullptr,
+                  Result * ignoring = nullptr)
 {
     const double fs = 44100.0;
     const std::vector<float> music = makeMusic(fs, sec + room.lagSec + 1.0, seed);
@@ -270,7 +272,15 @@ static Result run(const Room & room, double sec, uint64_t seed, double * msPerBl
         }
     }
     if (msPerBlock) *msPerBlock = blocks ? spent / blocks : 0.0;
-    return an.result();
+    const Result plain = an.result();
+    if (ignoring) {
+        an.setSeparate(true);
+        *ignoring = an.result();
+        an.setSeparate(false);
+        ckTrue("switching back gives the first answer again",
+               an.result().responseDb == plain.responseDb && an.result().options == plain.options);
+    }
+    return plain;
 }
 
 static void print(const char * name, const Result & r, double ms)
@@ -617,6 +627,34 @@ int main()
         ckTrue("the new delay followed within 20 s", late >= 9);
         ckTrue("locked to it", fabs(r.lockedLagSec - 9.2) < 0.1);
         ckTrue("frequency within 6%", r.options > 0 && fabs(r.option[0].frequency / 320.0 - 1.0) < 0.06);
+    }
+    {
+        // A crowd louder than the music: the bump reads low unless the crowd
+        // is left out.
+        Room room;
+        room.resonance = true;
+        room.crowd = true; room.crowdDb = 4.0;
+        room.talkFrom = room.talkTo = 0.0;
+        Result r;
+        const Result plain = run(room, sec, 10, &ms, nullptr, &r);
+        print("320 Hz, Q 4, +8 dB in a loud crowd", plain, ms);
+        print("  with the noise left out", r, ms);
+        printOptions(r);
+        ckTrue("ready", r.ready());
+        ckTrue("frequency within 6%", r.options > 0 && fabs(r.option[0].frequency / 320.0 - 1.0) < 0.06);
+        ckTrue("gain within 2.5 dB of -8", r.options > 0 && fabs(r.option[0].gainDb + 8.0) <= 2.5);
+        ckTrue("plain reads at least 2 dB less", r.peaks > 0 && (plain.peaks == 0
+               || plain.peak[0].heightDb < r.peak[0].heightDb - 2.0));
+    }
+    {
+        // The same crowd in a room with no bump: nothing to suggest.
+        Room room;
+        room.crowd = true; room.crowdDb = 4.0;
+        room.talkFrom = room.talkTo = 0.0;
+        Result r;
+        run(room, sec, 11, &ms, nullptr, &r);
+        print("no resonance in a loud crowd, the noise left out", r, ms);
+        ckTrue("not ready", !r.ready());
     }
     {
         // Another room's music: nothing adds up, however long it goes on.

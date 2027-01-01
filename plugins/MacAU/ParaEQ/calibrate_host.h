@@ -51,6 +51,10 @@ inline void remember_device(const std::string & id)
     [calibrate_defaults() setObject:@(id.c_str()) forKey:@"device"];
 }
 
+//! Whether the noise in the room is left out, see Analyzer::setSeparate().
+inline bool remembered_ignore_noise() { return [calibrate_defaults() boolForKey:@"ignoreNoise"]; }
+inline void remember_ignore_noise(bool on) { [calibrate_defaults() setBool:on forKey:@"ignoreNoise"]; }
+
 //! A host does not say, and it is a render or a few rather than foobar2000's
 //! seconds: the shortest history, and any delay may match.
 inline double output_buffer_sec() { return 0.0; }

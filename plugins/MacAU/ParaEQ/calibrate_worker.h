@@ -166,6 +166,13 @@ public:
         m_wake.notify_all();
     }
 
+    //! Takes effect on what has been measured already, running or stopped.
+    void setIgnoreNoise(bool on)
+    {
+        std::lock_guard<std::mutex> lock(m_lock);
+        m_ignoreNoise = on;
+    }
+
     //! An error from the UI side - a refused permission - shown as the
     //! worker's own would be.
     void fail(const std::string & error)
@@ -197,7 +204,7 @@ private:
         unsigned outRate = 0;
 
         for (;;) {
-            bool want;
+            bool want, ignoreNoise;
             unsigned request;
             std::string id;
             {
@@ -206,12 +213,17 @@ private:
                                 [this, seen] { return m_quit || m_request != seen; });
                 if (m_quit) break;
                 want = m_want;
+                ignoreNoise = m_ignoreNoise;
                 request = m_request;
                 id = m_deviceId;
             }
 
             std::string error;
             bool changed = false;
+            if (ignoreNoise != an->separate()) {
+                an->setSeparate(ignoreNoise);
+                changed = true;
+            }
             if (request != seen) {
                 seen = request;
                 cap.close();
@@ -267,6 +279,7 @@ private:
     std::atomic<bool> m_cancel{false};      //!< cuts short a phone being connected
     bool        m_quit = false;
     bool        m_want = false;
+    bool        m_ignoreNoise = false;
     unsigned    m_request = 0;
     std::string m_deviceId;
     Snapshot    m_snap;
