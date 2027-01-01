@@ -35,7 +35,7 @@ END
 // IDC_CAL_PLOT is owner-drawn: the measured response, its trend and the
 // response with the suggested cut applied.
 
-IDD_PARAEQ_CALIBRATE DIALOGEX 0, 0, 330, 300
+IDD_PARAEQ_CALIBRATE DIALOGEX 0, 0, 330, 308
 STYLE DS_SETFONT | DS_MODALFRAME | DS_FIXEDSYS | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "Calibrate Reverb cut"
 FONT 8, "MS Shell Dlg", 400, 0, 0x1
@@ -60,11 +60,11 @@ BEGIN
 
     LTEXT           "",IDC_CAL_STATUS,7,87,316,42
     CONTROL         "",IDC_CAL_PLOT,"Static",SS_OWNERDRAW,7,131,316,122
-    LTEXT           "",IDC_CAL_RESULT,7,257,316,18
+    LTEXT           "",IDC_CAL_RESULT,7,257,316,26
 
-    COMBOBOX        IDC_CAL_CHOICE,7,280,150,200,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP | WS_DISABLED
-    PUSHBUTTON      "&Apply to Reverb cut",IDC_CAL_APPLY,161,279,84,14,WS_DISABLED
-    PUSHBUTTON      "Close",IDCANCEL,273,279,50,14
+    COMBOBOX        IDC_CAL_CHOICE,7,288,150,200,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP | WS_DISABLED
+    PUSHBUTTON      "&Apply to Reverb cut",IDC_CAL_APPLY,161,287,84,14,WS_DISABLED
+    PUSHBUTTON      "Close",IDCANCEL,273,287,50,14
 END
 
 /////////////////////////////////////////////////////////////////////////////

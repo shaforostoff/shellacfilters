@@ -54,6 +54,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <algorithm>
 #include <atomic>
 #include <vector>
 
@@ -114,6 +115,9 @@ const double kSearchHiHz = 3000.0;  //!< Reverb cut band's frequency range
 //! Matched audio before a suggestion is offered. Ten blocks is about twenty
 //! seconds, which is a few positions in the room.
 const int kMinBlocks = 10;
+
+//! And before it is called settled, a minute.
+const int kSettledBlocks = 30;
 
 //! A block is taken as found when the search peak stands this far above the
 //! search's own RMS. Unrelated audio peaks at about 5 over 150 000 lags, but
@@ -216,6 +220,15 @@ struct Peak {
     double octaveSd  = 0.0;    //!< change from one such walk to another; 0 if not worked out
 };
 
+//! How far another walk like this one might put a bump, either way: two
+//! standard deviations. Not how true it is: what every walk gets wrong alike,
+//! such as a crowd that is not ignored, does not show in it.
+inline double repeatHz(const Peak & p)
+{
+    return p.frequency * std::max(0.01, 2.0 * 0.693 * p.octaveSd);     // a grid step is 1.4%
+}
+inline double repeatDb(const Peak & p) { return std::max(0.1, 2.0 * p.heightSd); }
+
 struct Result {
     int    blocks      = 0;      //!< microphone blocks analysed
     int    matched     = 0;      //!< of which found in the output
@@ -249,6 +262,15 @@ struct Result {
     bool sure = true;
     int  options = 0;
     Peak option[kMaxPeaks];
+
+    //! The suggestion would come out much the same from more walking: a minute
+    //! of it is in, which is a fair part of the room, and the main bump
+    //! repeats within a twelfth of an octave and 1.5 dB.
+    bool settled() const
+    {
+        return ready() && sure && matched >= kSettledBlocks && option[0].octaveSd <= 1.0 / 24.0
+            && repeatDb(option[0]) <= 1.5;
+    }
 
     bool ready() const
     {

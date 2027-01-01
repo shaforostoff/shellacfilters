@@ -629,6 +629,25 @@ int main()
         ckTrue("frequency within 6%", r.options > 0 && fabs(r.option[0].frequency / 320.0 - 1.0) < 0.06);
     }
     {
+        // How well it repeats: a short walk is not settled, a long one in a
+        // quiet room is, and two walks differ by no more than they say.
+        Room room;
+        room.resonance = true;
+        room.talkFrom = room.talkTo = 0.0;
+        const Result brief = run(room, 45.0, 12, &ms), a = run(room, sec, 13, &ms), b = run(room, sec, 14, &ms);
+        print("quiet room, a long walk", a, ms);
+        ckTrue("the short walk suggests but is not settled", brief.ready() && !brief.settled());
+        ckTrue("the long walks are settled", a.settled() && b.settled());
+        if (a.ready() && b.ready()) {
+            const Peak & p = a.option[0], & q = b.option[0];
+            printf("    within %.1f Hz and %.2f dB; the other walk is %.1f Hz and %.2f dB off\n",
+                   repeatHz(p), repeatDb(p), fabs(p.frequency - q.frequency), fabs(p.heightDb - q.heightDb));
+            ckTrue("the two agree within what they say", fabs(p.frequency - q.frequency) <= repeatHz(p) + repeatHz(q)
+                   && fabs(p.heightDb - q.heightDb) <= repeatDb(p) + repeatDb(q));
+            ckTrue("the range is a useful one", repeatHz(p) < 0.06 * p.frequency && repeatDb(p) < 1.5);
+        }
+    }
+    {
         // A crowd louder than the music: the bump reads low unless the crowd
         // is left out.
         Room room;

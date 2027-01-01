@@ -863,13 +863,11 @@ const GridTables & gridTables()
 
 void findBumps(Shape & r);
 
-void analyseSpectra(const double * sxx, const double * syy, Shape & r)
+void spectraResponse(const double * sxx, const double * syy, std::vector<double> & responseDb)
 {
     const GridTables & g = gridTables();
     const int n = g.n;
-    r.frequency = g.frequency;
-    r.responseDb.resize((size_t)n);
-    r.trendDb.resize((size_t)n);
+    responseDb.resize((size_t)n);
 
     for (int j = 0; j < n; ++j) {
         const int k0 = g.k0[(size_t)j];
@@ -881,8 +879,15 @@ void analyseSpectra(const double * sxx, const double * syy, Shape & r)
             sx += w * sxx[k];
             sy += w * syy[k];
         }
-        r.responseDb[(size_t)j] = toDb(sy) - toDb(sx);
+        responseDb[(size_t)j] = toDb(sy) - toDb(sx);
     }
+}
+
+void analyseSpectra(const double * sxx, const double * syy, Shape & r)
+{
+    spectraResponse(sxx, syy, r.responseDb);
+    r.frequency = gridTables().frequency;
+    r.trendDb.resize(r.frequency.size());
     findBumps(r);
 }
 
@@ -1169,7 +1174,23 @@ void Analyzer::updateResponse()
         if (separate && (int)fit.blocks >= kMinBlocks)
             spread(fit.blocks, full, [&](const std::vector<double> & times, std::vector<double> & resp) { return roomResponse(fit, times, resp); });
     }
-    if (!m_separate) analyseSpectra(m_sxx.data(), m_syy.data(), full);
+    if (!m_separate) {
+        analyseSpectra(m_sxx.data(), m_syy.data(), full);
+        const size_t blocks = m_blockSpectra.size() / (2 * kBins);
+        std::vector<double> sx, sy;
+        if ((int)blocks >= kMinBlocks)
+            spread(blocks, full, [&](const std::vector<double> & times, std::vector<double> & resp) {
+                sx.assign((size_t)kBins, 0.0);
+                sy.assign((size_t)kBins, 0.0);
+                for (size_t b = 0; b < blocks; ++b) {
+                    if (!(times[b] > 0.0)) continue;
+                    const float * p = m_blockSpectra.data() + b * 2 * kBins;
+                    for (size_t k = 0; k < (size_t)kBins; ++k) { sx[k] += times[b] * p[k]; sy[k] += times[b] * p[kBins + k]; }
+                }
+                spectraResponse(sx.data(), sy.data(), resp);
+                return true;
+            });
+    }
 
     // With the noise taken out the curve is the truer one and the rougher one,
     // and some of its bumps are chance. Those do not survive the draws.

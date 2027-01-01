@@ -204,6 +204,12 @@ void update_text(HWND dlg, cal_state * st)
         const int need = (int)((paraeq_calib::kMinBlocks - r.matched) * (double)paraeq_calib::kBlock / paraeq_calib::kRate + 0.5);
         result = format(L"Keep walking: about %d s more of matched music before a suggestion.", need);
     }
+    // How well it repeats, and whether more walking would change it.
+    if (r.ready() && r.sure) {
+        result += format(L"\r\nAnother walk should give the same within %.0f Hz and %.1f dB.",
+                         paraeq_calib::repeatHz(r.option[0]), paraeq_calib::repeatDb(r.option[0]));
+        if (s.capturing) result += r.settled() ? L" You can stop." : L" Keep walking to settle it.";
+    }
     SetDlgItemTextW(dlg, IDC_CAL_RESULT, result.c_str());
 
     // The options list. Refilled only when it changes, keeping the user's

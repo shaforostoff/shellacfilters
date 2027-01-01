@@ -616,6 +616,12 @@ const CGFloat kStatusH = 76.0, kResultH = 52.0, kCheckH = 18.0;
         const int need = (int)((paraeq_calib::kMinBlocks - r.matched) * (double)paraeq_calib::kBlock / paraeq_calib::kRate + 0.5);
         [result appendFormat:@"Keep walking: about %d s more of matched music before a suggestion.", need];
     }
+    // How well it repeats, and whether more walking would change it.
+    if (r.ready() && r.sure) {
+        [result appendFormat:@"\nAnother walk should give the same within %.0f Hz and %.1f dB.",
+                             repeatHz(r.option[0]), repeatDb(r.option[0])];
+        if (s.capturing) [result appendString:r.settled() ? @" You can stop." : @" Keep walking to settle it."];
+    }
     if (![_resultText.stringValue isEqualToString:result]) _resultText.stringValue = result;
 
     // The options list. Refilled only when it changes, keeping the user's

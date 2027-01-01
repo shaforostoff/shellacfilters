@@ -3613,6 +3613,13 @@ measurement is made up again from random picks of its own blocks; until then the
 window says to keep walking. It can be switched at any time, also after the
 walk, to compare the two. In a quiet room both give the same.
 
+**How sure it is.** When one bump is clearly the main one, the window says how closely another walk
+should repeat it, such as "within 7 Hz and 0.9 dB", worked out by making the
+measurement up again from random picks of its own blocks. Once a minute of music
+has matched and the suggestion repeats well enough, it says you can stop. This
+is about repeating, not about being right: a crowd that is not ignored makes
+every walk read the bump too small alike, and the range does not show that.
+
 **A phone with WO Mic.** Start the app's server on the phone, with Wi-Fi as the
 transport, and press **Find phone**: the phone joins the microphone list, and
 neither WO Mic Client nor its virtual device is needed. The app does not
