@@ -609,7 +609,7 @@ const CGFloat kStatusH = 76.0, kResultH = 52.0, kCheckH = 18.0;
         [result appendFormat:@"Not sure which bump is the room's main one: %d candidates, tallest first. "
                               "Try each by ear - pick one, Apply, listen.", r.options];
     } else if (r.matched >= paraeq_calib::kMinBlocks && r.unsteady) {
-        [result appendString:@"There may be a bump, but it does not stand clear of the noise yet. Keep walking, or play louder."];
+        [result appendString:@"There may be a bump, but its height is not certain enough yet. Keep walking, or play louder."];
     } else if (r.matched >= paraeq_calib::kMinBlocks) {
         [result appendString:@"No bump between 200 Hz and 3 kHz stands out: this room needs no Reverb cut."];
     } else if (s.capturing) {

@@ -665,6 +665,23 @@ int main()
         ckTrue("not settled", !r.settled());
     }
     {
+        // One bump, slight at one end of the room and tall at the other, as
+        // one song at Cluj read at 1.9 kHz: no telling how deep to cut, so it
+        // is held back, and the walk goes on.
+        Room room;
+        room.resonance = true;
+        room.freq = 1500.0; room.q = 4.0; room.gainDb = 2.0;
+        room.second = true;
+        room.freq2 = 1500.0; room.q2 = 4.0; room.gainDb2 = 12.0;
+        room.switchSec = 45.0;
+        room.talkFrom = room.talkTo = 0.0;
+        const Result r = run(room, sec, 17, &ms);
+        print("1.5 kHz, +2 then +12 dB", r, ms);
+        printOptions(r);
+        ckTrue("held back", !r.ready() && r.unsteady && !hasOption(r, 1500.0));
+        ckTrue("not settled", !r.settled());
+    }
+    {
         // A hump with the treble rising again beyond it: the trend under it is
         // not to bend up into a bowl and take the hump's height with it.
         Room room;

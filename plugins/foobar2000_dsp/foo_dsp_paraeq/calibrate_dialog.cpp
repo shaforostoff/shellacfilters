@@ -197,7 +197,7 @@ void update_text(HWND dlg, cal_state * st)
         result = format(L"Not sure which bump is the room's main one: %d candidates, tallest first. "
                         L"Try each by ear - pick one, Apply, listen.", r.options);
     } else if (r.matched >= paraeq_calib::kMinBlocks && r.unsteady) {
-        result = L"There may be a bump, but it does not stand clear of the noise yet. Keep walking, or play louder.";
+        result = L"There may be a bump, but its height is not certain enough yet. Keep walking, or play louder.";
     } else if (r.matched >= paraeq_calib::kMinBlocks) {
         result = L"No bump between 200 Hz and 3 kHz stands out: this room needs no Reverb cut.";
     } else if (s.capturing) {

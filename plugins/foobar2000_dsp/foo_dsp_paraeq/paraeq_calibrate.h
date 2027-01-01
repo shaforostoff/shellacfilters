@@ -168,6 +168,12 @@ const double kMinSuggestDb = 3.0;
 //! +8 dB bumps stood at 4.8 or more and chance ones at 3.1 or less.
 const double kMinSteady = 4.0;
 
+//! A bump whose height another walk may change by this much of itself,
+//! repeatDb() over heightDb, is held back. In minutes cut out of thirteen songs
+//! in three halls, bumps under 0.6 were mostly gone from the rest of the song
+//! one time in twelve, those over 1.2 four times in ten.
+const double kMaxRepeat = 0.8;
+
 //! Unsure, and offering several frequencies, when the runner-up bump is at
 //! least this fraction of the tallest one's height...
 const double kAmbiguousRatio = 0.75;
@@ -253,9 +259,12 @@ struct Result {
     int  peaks = 0;
     Peak peak[kMaxPeaks];
 
-    //! With setSeparate(): a bump tall enough to suggest was left out for not
-    //! being steady enough yet, or the noise hides the room altogether.
+    //! A bump tall enough to suggest was left out for not being steady enough
+    //! yet, or, with setSeparate(), the noise hides the room altogether.
     bool unsteady = false;
+
+    //! Such a bump could turn out to be the main one.
+    bool contested = false;
 
     //! What is offered as the Reverb cut. One option when the measurement is
     //! sure of the main bump; when it is not, up to three, the tallest first,
@@ -265,11 +274,11 @@ struct Result {
     Peak option[kMaxPeaks];
 
     //! The suggestion would come out much the same from more walking: a minute
-    //! of it is in, which is a fair part of the room, and the main bump
-    //! repeats within a twelfth of an octave and 1.5 dB.
+    //! of it is in, which is a fair part of the room, no bump held back
+    //! rivals the main one, and that repeats within a twelfth of an octave and 1.5 dB.
     bool settled() const
     {
-        return ready() && sure && matched >= kSettledBlocks && option[0].octaveSd <= 1.0 / 24.0
+        return ready() && sure && !contested && matched >= kSettledBlocks && option[0].octaveSd <= 1.0 / 24.0
             && repeatDb(option[0]) <= 1.5;
     }
 

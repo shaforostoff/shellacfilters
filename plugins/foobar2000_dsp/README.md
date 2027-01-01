@@ -3620,6 +3620,9 @@ twice what either half of the walk, measured on its own, differs by. Once a minu
 has matched and the suggestion repeats well enough, it says you can stop. This
 is about repeating, not about being right: a crowd that is not ignored makes
 every walk read the bump too small alike, and the range does not show that.
+A bump whose height is uncertain by 80 % of itself or more is held back until
+more walking pins it down, unless each half of the walk has a main bump of its
+own: then the room differs from end to end, and both are offered.
 
 **A phone with WO Mic.** Start the app's server on the phone, with Wi-Fi as the
 transport, and press **Find phone**: the phone joins the microphone list, and

@@ -979,8 +979,8 @@ void spread(size_t blocks, Shape & full, const Response & response)
 //! music and the spot, and another walk may fit a narrow bell where this one
 //! fitted a wider one beside it. Between separate minutes of the same song in
 //! a hall, spread() alone covered as few as a third of the changes in
-//! frequency; with this, about nine in ten.
-void widenByHalf(Peak & p, const Shape & half)
+//! frequency; with this, about nine in ten. Returns how tall the half has it.
+double widenByHalf(Peak & p, const Shape & half)
 {
     const bool broad = p.q < kNarrowQ;
     const Peak * same = nullptr;
@@ -1008,6 +1008,7 @@ void widenByHalf(Peak & p, const Shape & half)
     }
     p.octaveSd = std::max(p.octaveSd, fabs(log2(frequency / p.frequency)));
     p.heightSd = std::max(p.heightSd, fabs(height - p.heightDb));
+    return height;
 }
 
 void findBumps(Shape & r)
@@ -1263,7 +1264,87 @@ void Analyzer::updateResponse()
     for (int i = 0; i < full.peaks; ++i) r.peak[i] = full.peak[i];
 
     r.sure = true;
+    r.contested = false;
     r.options = 0;
+
+    // Each half of the walk on its own. Half the data is noisier, and a half
+    // has been seen to fit a bump the whole walk does not have. Its main bump
+    // counts only if the whole walk found it too, and is then offered with the
+    // whole walk's numbers.
+    Peak halfMain[2];           // the half's own reading
+    int halfTop[2];             // and which of the whole walk's bumps it is
+    double reading[2][kMaxPeaks] = {};      // how tall each half has each of them
+    int halves = 0;
+    const size_t blocks = m_blockSpectra.size() / (2 * kBins);
+    if (r.peaks > 0 && (int)blocks >= kMinBlocks) {
+        std::vector<double> sx((size_t)kBins), sy((size_t)kBins);
+        for (int h = 0; h < 2; ++h) {
+            const size_t b0 = h == 0 ? 0 : blocks / 2, b1 = h == 0 ? blocks / 2 : blocks;
+            std::fill(sx.begin(), sx.end(), 0.0);
+            std::fill(sy.begin(), sy.end(), 0.0);
+            for (size_t b = b0; b < b1; ++b) {
+                const float * p = m_blockSpectra.data() + b * 2 * kBins;
+                for (int k = 0; k < kBins; ++k) { sx[(size_t)k] += p[k]; sy[(size_t)k] += p[kBins + k]; }
+            }
+            Shape s;
+            if (separate) {
+                std::vector<double> times(fit.blocks, 0.0);
+                for (size_t b = 0; b < fit.blocks; ++b) if ((b < fit.blocks / 2) == (h == 0)) times[b] = 1.0;
+                if (!analyseRoom(fit, times, s)) continue;
+            } else {
+                analyseSpectra(sx.data(), sy.data(), s);
+            }
+            for (int i = 0; i < r.peaks; ++i) reading[h][i] = widenByHalf(r.peak[i], s);
+            if (s.peaks == 0 || s.peak[0].heightDb < kMinSuggestDb) continue;
+            int match = -1;
+            for (int i = 0; i < r.peaks && match < 0; ++i)
+                if (near(s.peak[0], r.peak[i], 1.0 / 3.0)) match = i;
+            if (match < 0) continue;
+            halfMain[halves] = s.peak[0];
+            halfTop[halves++] = match;
+        }
+
+        // A bump that may as well be half its height or double is not worth
+        // cutting yet, and is held back until more walking pins it down. But
+        // a bump that is one half's main one and missing from the other is the
+        // room differing from end to end, if the other half has a main one of
+        // its own: it is offered still, after those that hold all through.
+        int order[kMaxPeaks], kept = 0, ends[kMaxPeaks], endCount = 0;
+        double held = 0.0;
+        for (int i = 0; i < r.peaks; ++i) {
+            const Peak & p = r.peak[i];
+            if (repeatDb(p) < kMaxRepeat * p.heightDb) { order[kept++] = i; continue; }
+            const bool end = halves == 2 && halfTop[0] != halfTop[1]
+                && ((i == halfTop[0] && reading[1][i] < kMinSuggestDb) || (i == halfTop[1] && reading[0][i] < kMinSuggestDb));
+            if (end) ends[endCount++] = i;
+            else held = std::max(held, p.heightDb);
+        }
+        for (int i = 0; i < endCount; ++i) order[kept++] = ends[i];
+        // What is left may start with a narrow bump too small to suggest, in
+        // front of one that is not: as in findBumps(), that one leads.
+        for (int i = 1; i < kept && r.peak[order[0]].heightDb < kMinSuggestDb; ++i)
+            if (r.peak[order[i]].heightDb >= kMinSuggestDb) std::rotate(order, order + i, order + i + 1);
+
+        if (held >= kMinSuggestDb) r.unsteady = true;
+        r.contested = kept > 0 && held >= kAmbiguousRatio * r.peak[order[0]].heightDb;
+        if (full.broadTaller) {
+            const int * broad = std::find(order, order + kept, r.peaks - 1);
+            full.broadTaller = broad != order && broad != order + kept;
+        }
+        Peak was[kMaxPeaks];
+        std::copy(r.peak, r.peak + kMaxPeaks, was);
+        for (int i = 0; i < kept; ++i) r.peak[i] = was[order[i]];
+        r.peaks = kept;
+        int n = 0;
+        for (int h = 0; h < halves; ++h) {
+            const int at = (int)(std::find(order, order + kept, halfTop[h]) - order);
+            if (at == kept) continue;
+            halfMain[n] = halfMain[h];
+            halfTop[n++] = at;
+        }
+        halves = n;
+        if (endCount > 0) r.sure = false;
+    }
     if (r.peaks == 0) return;
     const Peak & top = r.peak[0];
 
@@ -1276,42 +1357,8 @@ void Analyzer::updateResponse()
     // A broad hump taller than the narrow bump on it: a cut for the bump or
     // one for the hump are different things, and only the ear can choose.
     if (full.broadTaller) r.sure = false;
-
-    int halfTop[2];
-    int halves = 0;
-    const size_t blocks = m_blockSpectra.size() / (2 * kBins);
-    if ((int)blocks >= kMinBlocks) {
-        std::vector<double> sx((size_t)kBins), sy((size_t)kBins);
-        for (int h = 0; h < 2; ++h) {
-            const size_t b0 = h == 0 ? 0 : blocks / 2, b1 = h == 0 ? blocks / 2 : blocks;
-            std::fill(sx.begin(), sx.end(), 0.0);
-            std::fill(sy.begin(), sy.end(), 0.0);
-            for (size_t b = b0; b < b1; ++b) {
-                const float * p = m_blockSpectra.data() + b * 2 * kBins;
-                for (int k = 0; k < kBins; ++k) { sx[(size_t)k] += p[k]; sy[(size_t)k] += p[kBins + k]; }
-            }
-            // Half the data is noisier, and a half on its own has been seen to
-            // fit a bump the whole walk does not have. Its main bump counts
-            // only if the whole walk found it too, and is then offered with
-            // the whole walk's numbers.
-            Shape s;
-            if (separate) {
-                std::vector<double> times(fit.blocks, 0.0);
-                for (size_t b = 0; b < fit.blocks; ++b) if ((b < fit.blocks / 2) == (h == 0)) times[b] = 1.0;
-                if (!analyseRoom(fit, times, s)) continue;
-            } else {
-                analyseSpectra(sx.data(), sy.data(), s);
-            }
-            for (int i = 0; i < r.peaks; ++i) widenByHalf(r.peak[i], s);
-            if (s.peaks == 0 || s.peak[0].heightDb < kMinSuggestDb) continue;
-            int match = -1;
-            for (int i = 0; i < r.peaks && match < 0; ++i)
-                if (near(s.peak[0], r.peak[i], 1.0 / 3.0)) match = i;
-            if (match < 0) continue;
-            halfTop[halves++] = match;
-            if (match != 0 && !near(s.peak[0], top, kAgreeOctaves)) r.sure = false;
-        }
-    }
+    for (int h = 0; h < halves; ++h)
+        if (halfTop[h] != 0 && !near(halfMain[h], top, kAgreeOctaves)) r.sure = false;
 
     r.option[r.options++] = top;
     if (r.sure) return;
