@@ -3598,18 +3598,19 @@ after Parametric EQ in the chain are measured as part of the room.
 transport, and press **Find phone**: the phone joins the microphone list, and
 neither WO Mic Client nor its virtual device is needed. The app does not
 announce itself, so every address of the local network is asked on the app's
-control port, 8125, which takes about two seconds, or twice that when nobody
-answers and all are asked again. Once a phone has been used it is looked for
-each time the window opens, so a changed address does not matter. When a search
-finds nothing an address box appears, for a phone on a network the search does
-not cover: type its address and press **Find phone**. If the phone is found but
-no audio arrives, allow foobar2000 through Windows Firewall, or on a Mac
-through the firewall in System Settings → Network. macOS 15 and later also ask,
-at the first search, whether foobar2000 may use the local network: allow it and
-press **Find phone** again. Guest Wi-Fi often keeps devices from seeing each
-other at all. Close WO Mic Client first if it is connected. The app's protocol
-is not published, so an update of the app may break this; the virtual device
-keeps working as before.
+control port, 8125, which takes about two seconds. A phone left alone for a
+while can take much longer to wake up, so the search goes on for half a minute.
+Once a phone has been used it is looked for each time the window opens, so a
+changed address does not matter. If the phone has not been found after five
+seconds an address box appears while the search goes on, for a phone on a
+network the search does not cover: type its address and press **Find phone**.
+If the phone is found but no audio arrives, allow foobar2000 through Windows
+Firewall, or on a Mac through the firewall in System Settings → Network. macOS
+15 and later also ask, at the first search, whether foobar2000 may use the
+local network: allow it and press **Find phone** again. Guest Wi-Fi often keeps
+devices from seeing each other at all. Close WO Mic Client first if it is
+connected. The app's protocol is not published, so an update of the app may
+break this; the virtual device keeps working as before.
 
 On a Mac, the first **Start** with any other microphone asks for permission to
 use it, on foobar2000's behalf. Without it macOS hands over silence rather than

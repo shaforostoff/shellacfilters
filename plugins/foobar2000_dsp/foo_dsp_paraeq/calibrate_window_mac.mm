@@ -509,7 +509,8 @@ const CGFloat kStatusH = 76.0, kResultH = 52.0;
     [root addSubview:_device];
 
     // A phone running the WO Mic app. The address is only for a network the
-    // search does not reach, so its box shows when a search has found nothing.
+    // search does not reach, so its box shows when a search does not find
+    // the phone at once.
     const CGFloat phoneTop = top - kGap - kRow;
     NSTextField * phone = [NSTextField labelWithString:@"WO Mic (Smartphone):"];
     [phone sizeToFit];
@@ -736,7 +737,15 @@ const CGFloat kStatusH = 76.0, kResultH = 52.0;
 - (void)tick {
     if (!_worker) return;
     std::vector<std::string> found;
-    if (_search.take(found)) [self listPhones:found];
+    if (_search.take(found)) {
+        [self listPhones:found];
+    } else if (_search.takeSlow()) {
+        // It goes on behind the box, for a phone that is asleep; Find phone
+        // then starts over, with what was typed.
+        _address.hidden = NO;
+        [self showFindStatus:@"Not found yet, still looking. Or type its address."];
+        _find.enabled = YES;
+    }
     _worker->snapshot(_snap);
     if (_running && !_snap.capturing && !_snap.error.empty()) [self setRunning:NO];
     [self updateText];
@@ -843,6 +852,7 @@ const CGFloat kStatusH = 76.0, kResultH = 52.0;
 - (void)beginCapture {
     const NSInteger sel = _device.indexOfSelectedItem;
     if (!_worker || sel < 0 || sel >= (NSInteger)_devices.size()) return;
+    _pickPhone = NO;        // starting one is a choice too
     cfg_device = _devices[(size_t)sel].id.c_str();
     _worker->start(_devices[(size_t)sel].id);
     [self setRunning:YES];

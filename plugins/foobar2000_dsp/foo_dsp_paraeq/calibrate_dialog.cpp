@@ -304,7 +304,8 @@ void find_phone(HWND dlg, cal_state * st, const std::string & address)
     EnableWindow(GetDlgItem(dlg, IDC_CAL_FIND), FALSE);
 }
 
-//! The address box, once a search has found nothing. It then stays, so that
+//! The address box, once a search has not found a phone in the first few
+//! seconds. It then stays, so that
 //! what was typed is not lost.
 void show_address(HWND dlg)
 {
@@ -634,7 +635,15 @@ INT_PTR CALLBACK cal_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
         if (st && wp == kTimer && st->worker) {
             {
                 std::vector<std::string> found;
-                if (st->search.take(found)) list_phones(dlg, st, found);
+                if (st->search.take(found)) {
+                    list_phones(dlg, st, found);
+                } else if (st->search.takeSlow()) {
+                    // It goes on behind the box, for a phone that is asleep;
+                    // Find phone then starts over, with what was typed.
+                    show_address(dlg);
+                    SetDlgItemTextW(dlg, IDC_CAL_FIND_STATUS, L"Not found yet, still looking. Or type its address.");
+                    EnableWindow(GetDlgItem(dlg, IDC_CAL_FIND), TRUE);
+                }
             }
             st->worker->snapshot(st->snap);
             if (st->running && !st->snap.capturing && !st->snap.error.empty()) set_running(dlg, st, false);
@@ -665,6 +674,7 @@ INT_PTR CALLBACK cal_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
                 } else {
                     const int sel = (int)SendDlgItemMessageW(dlg, IDC_CAL_DEVICE, CB_GETCURSEL, 0, 0);
                     if (sel < 0 || sel >= (int)st->devices.size()) return TRUE;
+                    st->pickPhone = false;      // starting one is a choice too
                     cfg_device = pfc::stringcvt::string_utf8_from_wide(st->devices[(size_t)sel].id.c_str()).get_ptr();
                     st->worker->start(st->devices[(size_t)sel].id);
                     set_running(dlg, st, true);

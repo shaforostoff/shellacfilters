@@ -49,7 +49,7 @@ BEGIN
 
     // A phone running the WO Mic app. The address is only for a network the
     // search does not reach, so show_address() shows it, and moves the status
-    // aside, when a search has found nothing.
+    // aside, when a search does not find the phone at once.
     LTEXT           "&WO Mic (Smartphone):",IDC_STATIC,7,57,84,8
     EDITTEXT        IDC_CAL_ADDRESS,92,55,62,12,ES_AUTOHSCROLL | NOT WS_VISIBLE
     LTEXT           "",IDC_CAL_FIND_STATUS,92,57,175,8

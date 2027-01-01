@@ -33,11 +33,10 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-#include <chrono>
-
 #endif
 
 #include <algorithm>
+#include <chrono>
 
 #include "womic_capture.h"
 
@@ -60,6 +59,9 @@ namespace {
 
 const uint16_t kControlPort  = 8125;
 const DWORD   kFindMs        = 2000;    //!< a phone's Wi-Fi dozes: the first answer can take a second
+const DWORD   kRoundMs       = 500;     //!< a round of the search takes at least this
+const DWORD   kSlowMs        = 5000;    //!< an awake phone has been found by then
+const DWORD   kGiveUpMs      = 30000;   //!< see find()
 const DWORD   kConnectMs     = 3000;
 const DWORD   kReplyMs       = 1500;
 const DWORD   kBeatMs        = 500;
@@ -353,9 +355,12 @@ std::vector<std::string> find(const std::string & extra, const std::atomic<bool>
     }
 
     const size_t batch = batchSize();
-    // A phone not spoken to for a while can sleep through the first round,
-    // which wakes it, so nobody is reported missing before a second.
-    for (int round = 0; round < 2 && found.empty() && !cancel; ++round) {
+    // A phone not spoken to for a while can sleep through several rounds. And
+    // macOS, having asked for an address for 5 s in vain, refuses it at once
+    // for the next 20 and only then asks again; kGiveUpMs takes that in.
+    const DWORD start = GetTickCount();
+    while (found.empty() && !cancel && GetTickCount() - start < kGiveUpMs) {
+        const DWORD began = GetTickCount();
         for (size_t at = 0; at < ips.size() && !cancel; at += batch) {
             struct Try { uint32_t ip; SOCKET s; };
             std::vector<Try> pending, open;
@@ -385,6 +390,9 @@ std::vector<std::string> find(const std::string & extra, const std::atomic<bool>
                 closesocket(t.s);
             }
         }
+        // With everybody refused at once a round takes no time.
+        while (found.empty() && !cancel && GetTickCount() - began < kRoundMs)
+            std::this_thread::sleep_for(std::chrono::milliseconds(kSliceMs));
     }
     return found;
 }
@@ -395,6 +403,8 @@ void Search::start(const std::string & address)
     m_cancel = false;
     m_done = false;
     m_running = true;
+    m_slow = false;
+    m_started = std::chrono::steady_clock::now();
     m_thread = std::thread([this, address] {
         try { m_found = find(address, m_cancel); } catch (...) { m_found.clear(); }
         m_done = true;
@@ -406,6 +416,13 @@ void Search::stop()
     m_cancel = true;
     if (m_thread.joinable()) m_thread.join();
     m_running = false;
+}
+
+bool Search::takeSlow()
+{
+    if (!m_running || m_done || m_slow) return false;
+    m_slow = std::chrono::steady_clock::now() - m_started >= std::chrono::milliseconds(kSlowMs);
+    return m_slow;
 }
 
 bool Search::take(std::vector<std::string> & found)

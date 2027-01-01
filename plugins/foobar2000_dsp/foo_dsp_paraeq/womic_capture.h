@@ -31,6 +31,7 @@
 #include <stdint.h>
 
 #include <atomic>
+#include <chrono>
 #include <functional>
 #include <string>
 #include <thread>
@@ -41,9 +42,10 @@ namespace womic_capture {
 //! Looks for phones with the WO Mic app's server running: every address of
 //! the private networks this computer is on (the /24 around its own address
 //! where the network is larger), and `extra`, a dotted address, if not empty.
-//! Takes about two seconds, twice that to find nobody, and longer where the
-//! process may open few files; gives up early when `cancel` is set. Returns
-//! dotted addresses. The phone's microphone is not started.
+//! Takes about two seconds, more where the process may open few files, and
+//! keeps asking for half a minute before it returns nobody; gives up early when
+//! `cancel` is set. Returns dotted addresses. The phone's microphone is not
+//! started.
 std::vector<std::string> find(const std::string & extra, const std::atomic<bool> & cancel);
 
 //! Whether `text` is a dotted IPv4 address.
@@ -60,6 +62,9 @@ public:
     void start(const std::string & address);
     //! Gives up a search under way.
     void stop();
+    //! True once for each search that has gone on for a few seconds: time to
+    //! offer something else while it continues.
+    bool takeSlow();
     //! True once for each search, when it is over.
     bool take(std::vector<std::string> & found);
 
@@ -67,7 +72,10 @@ private:
     std::thread              m_thread;
     std::atomic<bool>        m_cancel{false};
     std::atomic<bool>        m_done{false};
-    bool                     m_running = false;     //!< the window's side only
+    // The window's side only.
+    bool                     m_running = false;
+    bool                     m_slow = false;        //!< takeSlow() has said so
+    std::chrono::steady_clock::time_point m_started;
     std::vector<std::string> m_found;
 };
 
