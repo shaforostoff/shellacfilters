@@ -11,6 +11,8 @@ fb2k_component(foo_dsp_paraeq "Parametric EQ"
         paraeq_calibrate.cpp
         paraeq_core.cpp
         paraeq_preset.cpp
+        womic_capture.cpp
+        womic_decoder.cpp
 
         paraeq_calibrate.h
         paraeq_core.h
@@ -18,6 +20,8 @@ fb2k_component(foo_dsp_paraeq "Parametric EQ"
         resource.h
         stdafx.h
         version.h
+        womic_capture.h
+        womic_decoder.h
 
     # The dialog, the curve editor it hosts and the UI element all draw with
     # GDI.
@@ -27,14 +31,10 @@ fb2k_component(foo_dsp_paraeq "Parametric EQ"
         paraeq_editor.cpp
         ui_element.cpp
         wasapi_capture.cpp
-        womic_capture.cpp
-        womic_decoder.cpp
         foo_dsp_paraeq.rc
 
         paraeq_editor.h
         wasapi_capture.h
-        womic_capture.h
-        womic_decoder.h
 
     # The same editor in Cocoa, for the DSP's configuration window and the
     # layout element.

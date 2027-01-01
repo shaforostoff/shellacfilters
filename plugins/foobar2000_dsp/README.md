@@ -3566,8 +3566,8 @@ A room that rings at one frequency makes every record sound wetter than it is.
 **Calibrate…** in the configuration dialog (on a Mac, the button under the
 curve in the configuration window) measures which frequency that is, with any
 recording device the system knows: a USB microphone, or a phone streaming its
-microphone through a virtual input device. On Windows a phone running the
-**WO Mic** app is also used directly — see below.
+microphone through a virtual input device. A phone running the **WO Mic** app
+is also used directly — see below.
 
 1. Start playback with Parametric EQ in the active DSP chain, at listening
    level.
@@ -3594,25 +3594,30 @@ Because the output is measured after the equaliser, a cut already on the band
 does not hide the bump, and calibrating again gives the same answer. Other DSPs
 after Parametric EQ in the chain are measured as part of the room.
 
-**A phone with WO Mic (Windows).** Start the app's server on the phone, with
-Wi-Fi as the transport, and press **Find phone**: the phone joins the
-microphone list, and neither WO Mic Client nor its virtual device is needed.
-The app does not announce itself, so every address of the local network is
-asked on the app's control port, 8125, which takes about two seconds. Once a
-phone has been used it is looked for each time the window opens, so a changed
-address does not matter. The address box is for a phone on a network the search
-does not cover: type its address and press **Find phone**. If the phone is
-found but no audio arrives, allow foobar2000 through Windows Firewall; guest
-Wi-Fi often keeps devices from seeing each other at all. Close WO Mic Client
-first if it is connected. The app's protocol is not published, so an update of
-the app may break this; the virtual device keeps working as before.
+**A phone with WO Mic.** Start the app's server on the phone, with Wi-Fi as the
+transport, and press **Find phone**: the phone joins the microphone list, and
+neither WO Mic Client nor its virtual device is needed. The app does not
+announce itself, so every address of the local network is asked on the app's
+control port, 8125, which takes about two seconds, or twice that when nobody
+answers and all are asked again. Once a phone has been used it is looked for
+each time the window opens, so a changed address does not matter. When a search
+finds nothing an address box appears, for a phone on a network the search does
+not cover: type its address and press **Find phone**. If the phone is found but
+no audio arrives, allow foobar2000 through Windows Firewall, or on a Mac
+through the firewall in System Settings → Network. macOS 15 and later also ask,
+at the first search, whether foobar2000 may use the local network: allow it and
+press **Find phone** again. Guest Wi-Fi often keeps devices from seeing each
+other at all. Close WO Mic Client first if it is connected. The app's protocol
+is not published, so an update of the app may break this; the virtual device
+keeps working as before.
 
-On a Mac, the first **Start** asks for permission to use the microphone, on
-foobar2000's behalf. Without it macOS hands over silence rather than an error,
-so if the answer was no, the window says so: allow foobar2000 under System
-Settings → Privacy & Security → Microphone and restart it. The calibration
-window is a window of its own there, not a modal dialog, so the curve stays in
-view while a suggestion is applied; it closes with the configuration window.
+On a Mac, the first **Start** with any other microphone asks for permission to
+use it, on foobar2000's behalf. Without it macOS hands over silence rather than
+an error, so if the answer was no, the window says so: allow foobar2000 under
+System Settings → Privacy & Security → Microphone and restart it. The
+calibration window is a window of its own there, not a modal dialog, so the
+curve stays in view while a suggestion is applied; it closes with the
+configuration window.
 
 ### Putting the equaliser in the layout
 

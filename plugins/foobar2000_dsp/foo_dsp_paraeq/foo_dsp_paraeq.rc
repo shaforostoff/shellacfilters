@@ -48,10 +48,11 @@ BEGIN
     DEFPUSHBUTTON   "&Start",IDC_CAL_START,270,35,53,14
 
     // A phone running the WO Mic app. The address is only for a network the
-    // search does not reach.
+    // search does not reach, so show_address() shows it, and moves the status
+    // aside, when a search has found nothing.
     LTEXT           "&WO Mic (Smartphone):",IDC_STATIC,7,57,84,8
-    EDITTEXT        IDC_CAL_ADDRESS,92,55,62,12,ES_AUTOHSCROLL
-    LTEXT           "",IDC_CAL_FIND_STATUS,158,57,109,8
+    EDITTEXT        IDC_CAL_ADDRESS,92,55,62,12,ES_AUTOHSCROLL | NOT WS_VISIBLE
+    LTEXT           "",IDC_CAL_FIND_STATUS,92,57,175,8
     PUSHBUTTON      "&Find phone",IDC_CAL_FIND,270,54,53,14
 
     LTEXT           "",IDC_CAL_STATUS,7,74,316,42

@@ -80,49 +80,6 @@ private:
     womic_capture::Capture  m_phone;
 };
 
-//! The search for phones, on a thread of its own as it takes two seconds.
-class PhoneSearch {
-public:
-    ~PhoneSearch() { finish(); }
-
-    void start(const std::string & address)
-    {
-        finish();
-        m_cancel = false;
-        m_done = false;
-        m_running = true;
-        m_thread = std::thread([this, address] {
-            try { m_found = womic_capture::find(address, m_cancel); } catch (...) { m_found.clear(); }
-            m_done = true;
-        });
-    }
-
-    bool running() const { return m_running; }
-
-    //! True once for each search, when it is over.
-    bool take(std::vector<std::string> & found)
-    {
-        if (!m_running || !m_done) return false;
-        finish();
-        found.swap(m_found);
-        return true;
-    }
-
-private:
-    void finish()
-    {
-        m_cancel = true;
-        if (m_thread.joinable()) m_thread.join();
-        m_running = false;
-    }
-
-    std::thread              m_thread;
-    std::atomic<bool>        m_cancel{false};
-    std::atomic<bool>        m_done{false};
-    bool                     m_running = false;     //!< the window's side only
-    std::vector<std::string> m_found;
-};
-
 //! The delay is taken to be at least foobar2000's buffer less this, which
 //! leaves room for a buffer that is not quite full and loses at most a block
 //! or two after a seek, while it refills.
@@ -297,7 +254,7 @@ struct cal_state {
     void *                 ctx;
     std::unique_ptr<Worker> worker;
     std::vector<wasapi_capture::Device> devices;    //!< what the microphone list holds
-    PhoneSearch search;
+    womic_capture::Search search;
     bool pickPhone = false;     //!< select the phone the search finds
     Worker::Snapshot snap;
     unsigned drawnSerial = ~0u;
@@ -347,6 +304,17 @@ void find_phone(HWND dlg, cal_state * st, const std::string & address)
     EnableWindow(GetDlgItem(dlg, IDC_CAL_FIND), FALSE);
 }
 
+//! The address box, once a search has found nothing. It then stays, so that
+//! what was typed is not lost.
+void show_address(HWND dlg)
+{
+    RECT r = { 158, 57, 267, 73 };      // dialog units; two lines
+    MapDialogRect(dlg, &r);
+    SetWindowPos(GetDlgItem(dlg, IDC_CAL_FIND_STATUS), nullptr, r.left, r.top, r.right - r.left, r.bottom - r.top,
+                 SWP_NOZORDER | SWP_NOACTIVATE);
+    ShowWindow(GetDlgItem(dlg, IDC_CAL_ADDRESS), SW_SHOW);
+}
+
 //! Puts the phones a search found in the microphone list, in place of those
 //! of an earlier one.
 void list_phones(HWND dlg, cal_state * st, const std::vector<std::string> & found)
@@ -380,8 +348,9 @@ void list_phones(HWND dlg, cal_state * st, const std::vector<std::string> & foun
     if (st->pickPhone && !st->running && first >= 0) sel = first;
     SendMessageW(combo, CB_SETCURSEL, (WPARAM)sel, 0);
 
+    if (found.empty()) show_address(dlg);
     SetDlgItemTextW(dlg, IDC_CAL_FIND_STATUS,
-                    found.empty() ? L"Not found. Is the app started?" :
+                    found.empty() ? L"Not found. Start the app, or type its address." :
                     found.size() == 1 ? L"Found." : L"Found several: see the list.");
     EnableWindow(GetDlgItem(dlg, IDC_CAL_FIND), TRUE);
     EnableWindow(GetDlgItem(dlg, IDC_CAL_START), st->running || !st->devices.empty());
@@ -655,7 +624,7 @@ INT_PTR CALLBACK cal_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
         {
             const std::wstring last = pfc::stringcvt::string_wide_from_utf8(cfg_device.get()).get_ptr();
             if (is_phone(last)) find_phone(dlg, st, phone_address(last));
-            else SetDlgItemTextW(dlg, IDC_CAL_FIND_STATUS, L"Address: only if it is not found.");
+            else SetDlgItemTextW(dlg, IDC_CAL_FIND_STATUS, L"Start the app, then press Find phone.");
         }
         update_text(dlg, st);
         SetTimer(dlg, kTimer, 200, nullptr);

@@ -21,7 +21,7 @@
  *  local network.
  *
  *  The Opus decoder is handed in, which keeps this free of foobar2000. Plain
- *  Winsock, nothing newer than Windows 7 used.
+ *  Winsock, nothing newer than Windows 7 used, or BSD sockets on macOS.
  * ======================================== */
 
 #ifndef FOO_DSP_PARAEQ_WOMIC_CAPTURE_H
@@ -33,6 +33,7 @@
 #include <atomic>
 #include <functional>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace womic_capture {
@@ -40,12 +41,35 @@ namespace womic_capture {
 //! Looks for phones with the WO Mic app's server running: every address of
 //! the private networks this computer is on (the /24 around its own address
 //! where the network is larger), and `extra`, a dotted address, if not empty.
-//! Takes about two seconds; gives up early when `cancel` is set. Returns
+//! Takes about two seconds, twice that to find nobody, and longer where the
+//! process may open few files; gives up early when `cancel` is set. Returns
 //! dotted addresses. The phone's microphone is not started.
 std::vector<std::string> find(const std::string & extra, const std::atomic<bool> & cancel);
 
 //! Whether `text` is a dotted IPv4 address.
 bool isAddress(const std::string & text);
+
+//! find() on a thread of its own, for a window that polls for the outcome.
+class Search {
+public:
+    Search() {}
+    ~Search() { stop(); }
+    Search(const Search &) = delete;
+    void operator=(const Search &) = delete;
+
+    void start(const std::string & address);
+    //! Gives up a search under way.
+    void stop();
+    //! True once for each search, when it is over.
+    bool take(std::vector<std::string> & found);
+
+private:
+    std::thread              m_thread;
+    std::atomic<bool>        m_cancel{false};
+    std::atomic<bool>        m_done{false};
+    bool                     m_running = false;     //!< the window's side only
+    std::vector<std::string> m_found;
+};
 
 class Capture {
 public:
@@ -75,7 +99,7 @@ public:
     bool read(std::vector<float> & out, std::wstring & error);
 
 private:
-    uintptr_t m_control = ~(uintptr_t)0;    //!< SOCKETs, without winsock2.h here
+    uintptr_t m_control = ~(uintptr_t)0;    //!< SOCKETs, or descriptors
     uintptr_t m_media   = ~(uintptr_t)0;
     uint32_t  m_phone   = 0;                //!< network byte order
     Decode    m_decode;
@@ -84,7 +108,7 @@ private:
     bool      m_open = false;
     bool      m_any = false;                //!< a packet has come
     uint16_t  m_next = 0;                   //!< the sequence number due
-    uint32_t  m_lastPacket = 0;             //!< GetTickCount()
+    uint32_t  m_lastPacket = 0;             //!< ms, wrapping
     uint32_t  m_lastBeat = 0;
 };
 

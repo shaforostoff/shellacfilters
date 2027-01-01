@@ -15,7 +15,9 @@
  *  What macOS adds is permission. foobar2000 declares the microphone in its
  *  Info.plist, so it may ask; until the user has said yes, a device delivers
  *  silence rather than an error, which would read as a microphone that hears
- *  nothing. So Start asks first and says plainly when the answer was no.
+ *  nothing. So Start asks first and says plainly when the answer was no. A
+ *  phone on the network (womic_capture.h) is not a microphone to macOS and
+ *  needs no such permission.
  * ======================================== */
 
 #include "stdafx.h"
@@ -27,10 +29,13 @@
 #include "coreaudio_capture.h"
 #include "paraeq_calibrate.h"
 #include "paraeq_core.h"
+#include "womic_capture.h"
+#include "womic_decoder.h"
 
 #include <math.h>
 
 #include <algorithm>
+#include <atomic>
 #include <condition_variable>
 #include <memory>
 #include <mutex>
@@ -43,11 +48,53 @@ using paraeq_calib::Result;
 
 namespace {
 
-//! The microphone last used, so the phone's virtual device is preselected
-//! next time. The Windows build's GUID: the setting means the same, and each
-//! platform keeps its own configuration.
+//! The microphone last used, so that it is preselected next time. A phone
+//! found on the network is kPhoneId and its address, and is looked for again
+//! when the window opens. The Windows build's GUID: the setting means the
+//! same, and each platform keeps its own configuration.
 const GUID guid_cfg_device = { 0x7c3e9a51, 0x2d84, 0x4f6b, { 0x9b, 0x1e, 0x5a, 0x0c, 0x8d, 0x47, 0xe2, 0xf3 } };
 cfg_string cfg_device(guid_cfg_device, "");
+
+const std::string kPhoneId = "womic:";
+
+bool is_phone(const std::string & id) { return id.compare(0, kPhoneId.size(), kPhoneId) == 0; }
+
+std::string phone_address(const std::string & id) { return id.substr(kPhoneId.size()); }
+
+//! The chosen microphone: a device of this computer, or a phone.
+class Mic {
+public:
+    bool open(const std::string & id, const std::atomic<bool> & cancel, std::string & error)
+    {
+        close();
+        if (!is_phone(id)) return m_device.open(id, error);
+        std::wstring why;
+        womic_capture::Capture::Decode decode = womic_decoder(why);
+        if (decode && m_phone.open(phone_address(id), std::move(decode), cancel, why)) return true;
+        error = pfc::stringcvt::string_utf8_from_wide(why.c_str()).get_ptr();
+        return false;
+    }
+    void close() { m_device.close(); m_phone.close(); }
+    bool isOpen() const { return m_device.isOpen() || m_phone.isOpen(); }
+    double rate() const { return m_phone.isOpen() ? m_phone.rate() : m_device.rate(); }
+    unsigned channels() const { return m_phone.isOpen() ? m_phone.channels() : m_device.channels(); }
+    bool read(std::vector<float> & out, std::string & error)
+    {
+        if (m_phone.isOpen()) {
+            std::wstring why;
+            if (m_phone.read(out, why)) return true;
+            error = pfc::stringcvt::string_utf8_from_wide(why.c_str()).get_ptr();
+            return false;
+        }
+        if (m_device.read(out)) return true;
+        error = "The microphone stopped delivering audio (unplugged?).";
+        return false;
+    }
+
+private:
+    coreaudio_capture::Capture m_device;
+    womic_capture::Capture     m_phone;
+};
 
 //! The delay is taken to be at least foobar2000's buffer less this, which
 //! leaves room for a buffer that is not quite full and loses at most a block
@@ -82,6 +129,7 @@ public:
         {
             std::lock_guard<std::mutex> lock(m_lock);
             m_quit = true;
+            m_cancel = true;
         }
         m_wake.notify_all();
         m_thread.join();
@@ -93,6 +141,7 @@ public:
         std::lock_guard<std::mutex> lock(m_lock);
         m_deviceId = id;
         m_want = true;
+        m_cancel = false;
         ++m_request;
         m_snap.error.clear();
         m_wake.notify_all();
@@ -102,6 +151,7 @@ public:
     {
         std::lock_guard<std::mutex> lock(m_lock);
         m_want = false;
+        m_cancel = true;
         ++m_request;
         m_wake.notify_all();
     }
@@ -127,7 +177,7 @@ private:
         // transform buffers, and only this thread touches it.
         std::unique_ptr<paraeq_calib::Analyzer> an(new paraeq_calib::Analyzer(m_historySec));
         an->setMinLag(m_minLagSec);
-        coreaudio_capture::Capture cap;
+        Mic cap;
         std::vector<paraeq_calib::tap::Segment> segs;
         std::vector<float> mic;
         unsigned seen = 0;
@@ -155,7 +205,7 @@ private:
                 if (want) {
                     an->resetMeasurement();
                     changed = true;
-                    if (!cap.open(id, error)) cap.close();
+                    if (!cap.open(id, m_cancel, error)) cap.close();
                 }
             }
 
@@ -168,8 +218,7 @@ private:
 
             if (cap.isOpen()) {
                 mic.clear();
-                if (!cap.read(mic)) {
-                    error = "The microphone stopped delivering audio (unplugged?).";
+                if (!cap.read(mic, error)) {
                     cap.close();
                 } else if (!mic.empty() && an->feedMic(mic.data(), mic.size(), cap.rate())) {
                     changed = true;
@@ -186,7 +235,8 @@ private:
             m_snap.capturing   = cap.isOpen();
             m_snap.micRate     = cap.rate();
             m_snap.micChannels = cap.channels();
-            if (!error.empty()) { m_snap.error = error; m_want = false; }
+            // A start or stop since is newer than what went wrong before it.
+            if (!error.empty() && m_request == seen) { m_snap.error = error; m_want = false; }
         }
 
         cap.close();
@@ -198,6 +248,7 @@ private:
     std::thread             m_thread;
     std::mutex              m_lock;
     std::condition_variable m_wake;
+    std::atomic<bool> m_cancel{false};      //!< cuts short a phone being connected
     bool        m_quit = false;
     bool        m_want = false;
     unsigned    m_request = 0;
@@ -235,7 +286,7 @@ const double kPlotLoHz = paraeq_calib::kGridLoHz;
 const double kPlotHiHz = paraeq_calib::kGridHiHz;
 const double kPlotDb = 15.0;
 
-const CGFloat kW = 660.0, kH = 560.0, kM = 16.0, kRow = 28.0, kGap = 8.0;
+const CGFloat kW = 660.0, kH = 596.0, kM = 16.0, kRow = 28.0, kGap = 8.0;
 const CGFloat kStatusH = 76.0, kResultH = 52.0;
 
 } // anonymous namespace
@@ -385,7 +436,9 @@ const CGFloat kStatusH = 76.0, kResultH = 52.0;
 @implementation FooDspParaEQCalibrateWindow {
     __weak id<FooDspParaEQCalibrateHost> _host;
     std::unique_ptr<Worker> _worker;
-    std::vector<coreaudio_capture::Device> _devices;
+    std::vector<coreaudio_capture::Device> _devices;    //!< what the microphone list holds
+    womic_capture::Search _search;
+    BOOL     _pickPhone;            //!< select the phone the search finds
     Worker::Snapshot _snap;
     unsigned _drawnSerial;
     double   _bufferSec;
@@ -396,6 +449,9 @@ const CGFloat kStatusH = 76.0, kResultH = 52.0;
 
     NSPopUpButton * _device;
     NSButton *      _start;
+    NSTextField *   _address;
+    NSTextField *   _findStatus;
+    NSButton *      _find;
     NSTextField *   _status;
     FooDspParaEQCalibratePlot * _plot;
     NSTextField *   _resultText;
@@ -414,7 +470,7 @@ const CGFloat kStatusH = 76.0, kResultH = 52.0;
         _drawnSerial = ~0u;
         w.title = @"Calibrate Reverb cut to the room";
         w.releasedWhenClosed = NO;
-        w.contentMinSize = NSMakeSize(520.0, 420.0);
+        w.contentMinSize = NSMakeSize(600.0, 456.0);
         w.delegate = self;
         [self buildContent];
     }
@@ -447,11 +503,46 @@ const CGFloat kStatusH = 76.0, kResultH = 52.0;
     _device = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(dx, top, NSMinX(_start.frame) - kGap - dx, kRow)
                                          pullsDown:NO];
     _device.autoresizingMask = NSViewWidthSizable | NSViewMinYMargin;
+    // A choice made during the search is not overruled by it.
+    _device.target = self;
+    _device.action = @selector(deviceChanged:);
     [root addSubview:_device];
+
+    // A phone running the WO Mic app. The address is only for a network the
+    // search does not reach, so its box shows when a search has found nothing.
+    const CGFloat phoneTop = top - kGap - kRow;
+    NSTextField * phone = [NSTextField labelWithString:@"WO Mic (Smartphone):"];
+    [phone sizeToFit];
+    phone.frame = NSMakeRect(kM, phoneTop + (kRow - phone.frame.size.height) / 2.0, phone.frame.size.width, phone.frame.size.height);
+    phone.autoresizingMask = NSViewMinYMargin;
+    [root addSubview:phone];
+
+    _find = [NSButton buttonWithTitle:@"Find phone" target:self action:@selector(findPhone:)];
+    _find.frame = NSMakeRect(kW - kM - 110.0, phoneTop, 110.0, kRow);
+    _find.autoresizingMask = NSViewMinXMargin | NSViewMinYMargin;
+    [root addSubview:_find];
+
+    _address = [NSTextField textFieldWithString:@""];
+    [_address sizeToFit];
+    _address.frame = NSMakeRect(NSMaxX(phone.frame) + kGap, phoneTop + (kRow - _address.frame.size.height) / 2.0,
+                                120.0, _address.frame.size.height);
+    _address.autoresizingMask = NSViewMinYMargin;
+    // Return is Find phone; leaving the box is not.
+    _address.target = self;
+    _address.action = @selector(findPhone:);
+    _address.cell.sendsActionOnEndEditing = NO;
+    _address.hidden = YES;
+    [root addSubview:_address];
+
+    _findStatus = [NSTextField wrappingLabelWithString:@""];
+    _findStatus.selectable = NO;
+    _findStatus.font = [NSFont systemFontOfSize:[NSFont smallSystemFontSize]];
+    _findStatus.autoresizingMask = NSViewWidthSizable | NSViewMinYMargin;
+    [root addSubview:_findStatus];
 
     // Status, under it.
     _status = [self wrappingLabel];
-    _status.frame = NSMakeRect(kM, top - kGap - kStatusH, kW - 2 * kM, kStatusH);
+    _status.frame = NSMakeRect(kM, phoneTop - kGap - kStatusH, kW - 2 * kM, kStatusH);
     _status.autoresizingMask = NSViewWidthSizable | NSViewMinYMargin;
     [root addSubview:_status];
 
@@ -496,6 +587,11 @@ const CGFloat kStatusH = 76.0, kResultH = 52.0;
         _worker.reset(new Worker(_bufferSec));
         [self fillDevices];
         [self setRunning:NO];
+        _address.hidden = YES;
+        [self showFindStatus:@"Start the app, then press Find phone."];
+        // Unasked only for somebody who uses a phone.
+        const std::string last = cfg_device.get().c_str();
+        if (is_phone(last)) [self searchFor:phone_address(last)];
         [self updateText];
         __weak FooDspParaEQCalibrateWindow * weakSelf = self;
         _timer = [NSTimer scheduledTimerWithTimeInterval:0.2 repeats:YES block:^(NSTimer *) {
@@ -517,6 +613,8 @@ const CGFloat kStatusH = 76.0, kResultH = 52.0;
 - (void)shutdown {
     [_timer invalidate];
     _timer = nil;
+    _search.stop();
+    _find.enabled = YES;
     _worker.reset();        // joins the thread and closes the tap
     _running = NO;
     if (self.window.visible) [self.window orderOut:nil];
@@ -533,20 +631,100 @@ const CGFloat kStatusH = 76.0, kResultH = 52.0;
 - (void)fillDevices {
     std::string defaultId;
     coreaudio_capture::listDevices(_devices, defaultId);
-    [_device removeAllItems];
     const std::string remembered = cfg_device.get().c_str();
     int sel = -1, def = -1;
     for (size_t i = 0; i < _devices.size(); ++i) {
-        // Titles are not unique keys for a popup; add then retitle.
-        [_device addItemWithTitle:[NSString stringWithFormat:@"%zu", i]];
-        [[_device lastItem] setTitle:ns(_devices[i].name)];
         if (_devices[i].id == remembered) sel = (int)i;
         if (_devices[i].id == defaultId) def = (int)i;
     }
     if (sel < 0) sel = def;
-    if (sel < 0 && !_devices.empty()) sel = 0;
-    if (sel >= 0) [_device selectItemAtIndex:sel];
-    _start.enabled = !_devices.empty();
+    [self showDevices:sel];
+}
+
+//! Puts _devices in the list, with `sel`, or the first, selected.
+- (void)showDevices:(int)sel {
+    [_device removeAllItems];
+    for (size_t i = 0; i < _devices.size(); ++i) {
+        // Titles are not unique keys for a popup; add then retitle.
+        [_device addItemWithTitle:[NSString stringWithFormat:@"%zu", i]];
+        [[_device lastItem] setTitle:ns(_devices[i].name)];
+    }
+    if (!_devices.empty()) [_device selectItemAtIndex:sel < 0 ? 0 : sel];
+    _start.enabled = !_asking && (_running || !_devices.empty());
+    _device.enabled = !_running && !_devices.empty();
+}
+
+- (void)deviceChanged:(id)sender {
+    _pickPhone = NO;
+}
+
+- (void)findPhone:(id)sender {
+    if (!_worker || !_find.enabled) return;
+    NSString * text = [_address.stringValue
+        stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    const std::string address = text.UTF8String;
+    if (!address.empty() && !womic_capture::isAddress(address))
+        [self showFindStatus:@"Type it like 192.168.1.20."];
+    else
+        [self searchFor:address];
+}
+
+//! Beside the address box, or in its place while that is hidden; one line or
+//! two, level with the row.
+- (void)showFindStatus:(NSString *)text {
+    _findStatus.stringValue = text;
+    const NSRect row = _find.frame;
+    const CGFloat x = _address.hidden ? NSMinX(_address.frame) : NSMaxX(_address.frame) + kGap;
+    const CGFloat w = NSMinX(row) - kGap - x;
+    const CGFloat h = std::min(kRow, ceil([_findStatus.cell cellSizeForBounds:NSMakeRect(0, 0, w, 1000.0)].height));
+    _findStatus.frame = NSMakeRect(x, NSMidY(row) - h / 2.0, w, h);
+}
+
+- (void)searchFor:(const std::string &)address {
+    _pickPhone = YES;
+    _search.start(address);
+    [self showFindStatus:@"Searching the network..."];
+    _findStatus.toolTip = nil;
+    _find.enabled = NO;
+}
+
+//! Puts the phones a search found in the microphone list, in place of those
+//! of an earlier one.
+- (void)listPhones:(const std::vector<std::string> &)found {
+    const NSInteger old = _device.indexOfSelectedItem;
+    std::string selected;
+    if (old >= 0 && old < (NSInteger)_devices.size()) selected = _devices[(size_t)old].id;
+
+    // The one in use stays: the phone may not answer a second caller.
+    _devices.erase(std::remove_if(_devices.begin(), _devices.end(), [&](const coreaudio_capture::Device & d) {
+        return is_phone(d.id) && !(self->_running && d.id == selected); }), _devices.end());
+    int first = -1;
+    for (const std::string & address : found) {
+        const coreaudio_capture::Device d = { kPhoneId + address, "WO Mic phone (" + address + ")" };
+        if (_running && d.id == selected) continue;
+        if (first < 0) first = (int)_devices.size();
+        _devices.push_back(d);
+    }
+
+    int sel = -1;
+    for (size_t i = 0; i < _devices.size(); ++i)
+        if (_devices[i].id == selected) sel = (int)i;
+    if (_pickPhone && !_running && !_asking && first >= 0) sel = first;
+    [self showDevices:sel];
+
+    // It then stays, so that what was typed is not lost.
+    if (found.empty()) _address.hidden = NO;
+    [self showFindStatus:found.empty() ? @"Not found. Start the app, or type its address." :
+                         found.size() == 1 ? @"Found." : @"Found several: see the list."];
+    // macOS 15 keeps the local network from an application until the user has
+    // agreed, and a refusal looks like a network with nobody on it.
+    if (@available(macOS 15.0, *)) {
+        if (found.empty()) {
+            [self showFindStatus:@"Not found. Start the app, allow Local Network, or type the address."];
+            _findStatus.toolTip = @"foobar2000 must be allowed in System Settings, Privacy & Security, Local Network.";
+        }
+    }
+    _find.enabled = YES;
 }
 
 - (void)setRunning:(BOOL)on {
@@ -557,6 +735,8 @@ const CGFloat kStatusH = 76.0, kResultH = 52.0;
 
 - (void)tick {
     if (!_worker) return;
+    std::vector<std::string> found;
+    if (_search.take(found)) [self listPhones:found];
     _worker->snapshot(_snap);
     if (_running && !_snap.capturing && !_snap.error.empty()) [self setRunning:NO];
     [self updateText];
@@ -673,6 +853,11 @@ const CGFloat kStatusH = 76.0, kResultH = 52.0;
     if (_running) {
         _worker->stop();
         [self setRunning:NO];
+        return;
+    }
+    const NSInteger sel = _device.indexOfSelectedItem;
+    if (sel >= 0 && sel < (NSInteger)_devices.size() && is_phone(_devices[(size_t)sel].id)) {
+        [self beginCapture];
         return;
     }
     // Asking needs the host to have said why in its Info.plist - without it

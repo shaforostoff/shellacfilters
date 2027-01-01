@@ -9,6 +9,8 @@
 
 #include "womic_decoder.h"
 
+#include <memory>
+
 womic_capture::Capture::Decode womic_decoder(std::wstring & error)
 {
     static const uint8_t head[19] = {
