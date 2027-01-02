@@ -21,8 +21,9 @@ Reads whatever `ffmpeg` reads; `ffmpeg` must be on the PATH. A 78 takes about
 
 1. **Speed**: onset envelopes of 30 s pieces, ±10 %.
 2. **Drift**: the turntable's speed changes along a side, so no straight line fits.
-   The lag of 10 s, then 4 s windows is tracked over the whole record; the speed may
-   be up to 2.5 % off the one found, anywhere.
+   The lag and the speed of 10 s windows are tracked together over the whole record,
+   then the lag of 4 s windows; the speed may be up to 5 % off the one found, anywhere.
+   (Di Sarli's *Don Juan*, 1955: one transfer's speed moves by 4.5 % against the other's.)
 3. **Wow**: 60 ms windows every 10 ms at 0.2–2.7 kHz, ±40 ms, tracked; the speed may not jump. It goes by
    the size of the complex correlation, whatever the phase: one transfer of
    *Poema* is a quarter cycle off the other, and either polarity then fits as
@@ -53,4 +54,5 @@ The limit is this recording's, not the aligner's.
     ctest --test-dir build -C Release
 
 The test makes a recording and a second transfer of it, 4 % off speed with a 1.5 %
-drift, wow, a quarter-cycle phase shift and noise, and checks the timing found.
+drift, wow, a quarter-cycle phase shift and noise, and checks the timing found; then
+the same with a 5 % drift over 170 s. It takes about 40 s.

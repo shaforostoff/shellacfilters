@@ -1,8 +1,8 @@
 // Puts one transfer of a recording on the time base of another, to a fraction of a sample.
 // align(m, f): pos[t] is where in f the moment t of m is. Coarse to fine:
 //   1. speed   onset envelopes, 30 s pieces, +-10 %
-//   2. drift   the lag of 10 s, then 4 s windows, tracked along the record (Viterbi): the turntable may be up to
-//              2.5 % off that speed anywhere, and change
+//   2. drift   the lag and the speed of 10 s windows, tracked together along the record (Viterbi): the turntable may be
+//              up to 5 % off that speed anywhere, and change; then the lag of 4 s windows
 //   3. wow     0.2-2.7 kHz waveform, 60 ms windows every 10 ms, tracked, whatever the phase
 //   4. flutter cross-spectra every 6 ms: the delay that explains the phase over frequency, once the fixed phase
 //              difference of the two playback chains is measured and taken out; five bands, 0.2 up to 9 kHz
@@ -103,6 +103,24 @@ inline vector<int> viterbi(const vector<float>& R, int T, int D, int maxStep, do
     }
     vector<int> p(T); p[T - 1] = int(std::max_element(acc.begin(), acc.end()) - acc.begin());
     for (int t = T - 1; t > 0; --t) p[t - 1] = p[t] - bk[(size_t)t * D + p[t]];
+    return p;
+}
+// The same where the step is part of the path: R[(t*D+d)*J+j] is the fit at d when the path moves by j - J/2 there. The
+// step itself is free, its change is not. Returns d*J+j.
+inline vector<int> viterbiSpeed(const vector<float>& R, int T, int D, int J, int maxChange, double pen) {
+    const size_t DJ = (size_t)D * J; vector<double> acc(R.begin(), R.begin() + DJ), nx(DJ); vector<signed char> bk(DJ * T);
+    for (int t = 1; t < T; ++t) {
+        for (int d = 0; d < D; ++d) for (int j = 0; j < J; ++j) {
+            const int from = d - (j - J / 2); double b = -1e300; int bc = 0;
+            if (from >= 0 && from < D) for (int c = std::max(-maxChange, j - J + 1); c <= std::min(maxChange, j); ++c) {
+                const double v = acc[(size_t)from * J + j - c] - pen * c * c; if (v > b) b = v, bc = c;
+            }
+            const size_t k = (size_t)d * J + j; nx[k] = b + R[t * DJ + k]; bk[t * DJ + k] = (signed char)bc;
+        }
+        acc.swap(nx);
+    }
+    vector<int> p(T); p[T - 1] = int(std::max_element(acc.begin(), acc.end()) - acc.begin());
+    for (int t = T - 1; t > 0; --t) { const int d = p[t] / J, j = p[t] % J; p[t - 1] = (d - (j - J / 2)) * J + j - bk[t * DJ + p[t]]; }
     return p;
 }
 inline double peak(double a, double b, double c) {  // offset of a parabola's top
@@ -247,23 +265,41 @@ inline vector<double> speedAndDrift(const vector<float>& m, const vector<float>&
     const Best b = *std::max_element(best.begin(), best.end(), [](auto& x, auto& y) { return x.r < y.r; });
     rep.startRho = b.r;
     vector<double> P(T); for (int t = 0; t < T; ++t) P[t] = b.at + (t - b.a) * b.s;  // f's envelope index at m's
-    // the lag along the record: 10 s windows, up to +-6 s; then 4 s windows, +-0.5 s
-    struct { int win, hop, range, step; double pen; } pass[] = {{1000, 200, 600, 5, 0.004}, {400, 50, 50, 2, 0.02}};
-    for (const auto& c : pass) {
-        const int N = std::max(2, (T - c.win) / c.hop + 1), D = 2 * c.range + 1; vector<float> R((size_t)N * D);
-        parallel(N, [&](int i) {
-            const int a = i * c.hop; const double s = (P[std::min(T - 1, a + c.win)] - P[a]) / (std::min(T - 1, a + c.win) - a);
-            for (int d = 0; d < D; ++d) R[(size_t)i * D + d] = (float)ncc(om, a, of, P[a] + d - c.range, s, std::min(c.win, T - a));
-        });
-        const vector<int> p = viterbi(R, N, D, c.step, c.pen); vector<double> K(N);
-        for (int i = 0; i < N; ++i) {
-            const float* r = &R[(size_t)i * D]; K[i] = p[i] - c.range + (p[i] > 0 && p[i] < D - 1 ? peak(r[p[i] - 1], r[p[i]], r[p[i] + 1]) : 0);
-        }
-        median5(K); smooth(K, 1);
+    // what the lags K of windows (length win, every hop) add to P; beyond the first and last window's middle the lag goes on at the speed it had
+    auto addLag = [&](vector<double>& K, int win, int hop) {
+        const int N = (int)K.size(), E = 5; vector<double> x(N + 2 * E);  // smoothed with the ends going on at their slope: held, a steep lag bends there
+        for (int i = -E; i < N + E; ++i) x[i + E] = i < 0 ? 2 * K[0] - K[std::min(N - 1, -i)] : i >= N ? 2 * K[N - 1] - K[std::max(0, 2 * N - 2 - i)] : K[i];
+        median5(x); smooth(x, 1); std::copy(x.begin() + E, x.end() - E, K.begin());
         const double end = (K[N - 1] - K[std::max(0, N - 6)]) / std::min(5, N - 1), beg = (K[std::min(N - 1, 5)] - K[0]) / std::min(5, N - 1);
-        for (int t = 0; t < T; ++t) {  // beyond the first and last window's middle the lag goes on at the speed it had
-            const double x = (t - c.win / 2.) / c.hop; P[t] += x < 0 ? K[0] + beg * x : x > N - 1 ? K[N - 1] + end * (x - N + 1) : lerp(K, x);
+        for (int t = 0; t < T; ++t) {
+            const double x = (t - win / 2.) / hop; P[t] += x < 0 ? K[0] + beg * x : x > N - 1 ? K[N - 1] + end * (x - N + 1) : lerp(K, x);
         }
+    };
+    {   // 10 s windows, up to +-10 s, each at every speed up to 5 % off: at a speed 2 % wrong the onsets in 10 s no longer meet
+        constexpr int win = 1000, hop = 200, range = 1000, D = 2 * range + 1, J = 21;
+        const int N = std::max(2, (T - win) / hop + 1); vector<float> R((size_t)N * D * J);
+        parallel(N * J, [&](int q) {
+            const int i = q / J, j = q % J, a = i * hop, n = std::min(win, T - a); const double ds = double(j - J / 2) / hop;
+            for (int d = 0; d < D; ++d) R[((size_t)i * D + d) * J + j] = (float)ncc(om, a, of, P[a] + d - range - ds * win / 2, b.s + ds, n);
+        });
+        const vector<int> p = viterbiSpeed(R, N, D, J, 2, 0.05); vector<double> K(N);
+        for (int i = 0; i < N; ++i) {
+            const int d = p[i] / J; const float* r = &R[(size_t)i * D * J + p[i]]; K[i] = d - range + (d > 0 && d < D - 1 ? peak(r[-J], r[0], r[J]) : 0);
+        }
+        addLag(K, win, hop);
+    }
+    {   // 4 s windows, +-0.5 s
+        constexpr int win = 400, hop = 50, range = 50, D = 2 * range + 1;
+        const int N = std::max(2, (T - win) / hop + 1); vector<float> R((size_t)N * D);
+        parallel(N, [&](int i) {
+            const int a = i * hop, e = std::min(T - 1, a + win); const double s = (P[e] - P[a]) / (e - a);
+            for (int d = 0; d < D; ++d) R[(size_t)i * D + d] = (float)ncc(om, a, of, P[a] + d - range, s, std::min(win, T - a));
+        });
+        const vector<int> p = viterbi(R, N, D, 2, 0.02); vector<double> K(N);
+        for (int i = 0; i < N; ++i) {
+            const float* r = &R[(size_t)i * D]; K[i] = p[i] - range + (p[i] > 0 && p[i] < D - 1 ? peak(r[p[i] - 1], r[p[i]], r[p[i] + 1]) : 0);
+        }
+        addLag(K, win, hop);
     }
     vector<double> pos(m.size());
     for (size_t t = 0; t < pos.size(); ++t) {
