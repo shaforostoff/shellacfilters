@@ -90,6 +90,32 @@ Sig addEcho(const Sig & x, int lag, double g) {
     return y;
 }
 
+//! How far a bin's gain jumps from one hop to the next, dB, where it is turned down.
+//! Bins that jump on their own are what makes a denoiser heard.
+double flickerDb(const Sig & x, const Sig & y) {
+    const int n = 2048, hop = 512;
+    deverb::Fft fft;
+    fft.configure(n);
+    std::vector<float> re(n), im(n);
+    std::vector<double> last(n / 2, 1.0);
+    double sum = 0.0, count = 0.0;
+    for (size_t t = kRate; t + n <= x.size(); t += hop) {
+        for (int i = 0; i < n; ++i) {
+            const double w = 0.5 - 0.5 * cos(6.283185307179586 * i / n);
+            re[i] = (float)(x[t + i] * w); im[i] = (float)(y[t + i] * w);
+        }
+        fft.run(&re[0], &im[0]);
+        for (int k = 14; k < 280; ++k) {
+            const int j = n - k;
+            const double xr = re[k] + re[j], xi = im[k] - im[j], yr = im[k] + im[j], yi = re[j] - re[k];
+            const double g = 10.0 * log10((yr * yr + yi * yi + 1e-20) / (xr * xr + xi * xi + 1e-20));
+            if (g < -3.0 && last[k] <= 0.5) { sum += fabs(g - last[k]); count += 1.0; }
+            last[k] = g;
+        }
+    }
+    return count > 0.0 ? sum / count : 0.0;
+}
+
 std::unique_ptr<Profile> measure(const Sig & x) {
     std::unique_ptr<Profile> p(new Profile());
     Analyzer a;
@@ -190,6 +216,8 @@ int main() {
         check(cut > 3.0, "rests are quieter by, dB", cut);
         const double better = energyDb(wet, &dry) - energyDb(y, &dry);
         check(better > 0.4, "and the whole is closer to the dry sound by, dB", better);
+        const double flicker = flickerDb(wet, y);
+        check(flicker > 0.0 && flicker < 1.2, "its gains move together, dB from hop to hop", flicker);
         check(y == run(wet, *p, def, 77), "the same in chunks of 77");
         Params d = def; d.delta = true;
         Sig sum = run(wet, *p, d, 1000);

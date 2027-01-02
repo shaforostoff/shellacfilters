@@ -48,7 +48,7 @@ enum {
 
 struct Params {
     float strength = 0.5f;  //!< 0..1; 0.5 takes off the tail as measured, 0 none of it
-    float maxCut   = 18.0f; //!< dB; the furthest any bin is turned down
+    float maxCut   = 10.0f; //!< dB; the furthest any bin is turned down
     bool  slight   = false; //!< act on faint reverb too, not only on a strong tail
     bool  echo     = true;  //!< cancel a distinct echo
     bool  delta    = false; //!< output what is removed
@@ -151,7 +151,7 @@ private:
     Profile  m_prof;
     unsigned m_rate = 0, m_ch = 0;
     int m_n = 0, m_hop = 0, m_fill = 0, m_half = 0;
-    float m_floor = 0.13f;
+    float m_floor = 0.32f;
     Fft m_fft;
     std::vector<float>  m_win;
     std::vector<double> m_in;      //!< ch x n, newest hop last: the input
@@ -164,6 +164,10 @@ private:
     std::vector<float>  m_t1, m_t2;           //!< the two tails
     std::vector<float>  m_k1, m_k2, m_g1, m_g2; //!< weights per bin: now, and wanted
     float m_a1 = 0, m_a2 = 0;
+    std::vector<double> m_numSum, m_denSum;   //!< running sums over bins: tail, sound
+    std::vector<float>  m_lg;                 //!< log gain, two bins of margin each side
+    std::vector<float>  m_keep;               //!< the gain, as evened out over time
+    float m_open = 1, m_close = 1;            //!< how fast it goes up, and down
     bool  m_idle = true;           //!< weights all zero: nothing to transform
 
     // echo

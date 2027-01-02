@@ -549,6 +549,10 @@ bool Engine::configure(unsigned rate, unsigned channels, const Params & p) {
     m_re.assign(m_n, 0.0f); m_im.assign(m_n, 0.0f);
     m_pw.assign(m_half, 0.0f); m_p3.assign(m_half, 0.0f);
     m_sm.assign(m_half, 0.0f); m_gain.assign(m_half, 0.0f);
+    m_numSum.assign(m_half + 1, 0.0); m_denSum.assign(m_half + 1, 0.0);
+    m_lg.assign(m_half + 4, 0.0f); m_keep.assign(m_half, 1.0f);
+    m_open  = 1.0f - expf(-(float)m_hop / (0.012f * rate));
+    m_close = 1.0f - expf(-(float)m_hop / (0.12f * rate));
     m_hist.assign((size_t)kDelay * m_half, 0.0f);
     m_t1.assign(m_half, 0.0f); m_t2.assign(m_half, 0.0f);
     m_k1.assign(m_half, 0.0f); m_k2.assign(m_half, 0.0f);
@@ -570,6 +574,7 @@ void Engine::reset() {
     const auto zero = [](std::vector<float> & v) { std::fill(v.begin(), v.end(), 0.0f); };
     std::fill(m_in.begin(), m_in.end(), 0.0);
     zero(m_clean); zero(m_ola); zero(m_sm); zero(m_hist); zero(m_t1); zero(m_t2); zero(m_line); zero(m_past);
+    std::fill(m_keep.begin(), m_keep.end(), 1.0f);
     m_histPos = 0;
     m_fill = 0;
 }
@@ -595,9 +600,10 @@ void Engine::target() {
     m_params.sanitize();
     m_floor = powf(10.0f, -m_params.maxCut / 20.0f);
     // The measured edge is a 5 % quantile; the tail itself lies above
-    // it. 8 dB brings the gaps of 17 songs to 2 dB from their dry copies, from 9.
+    // it. 9.8 dB and a cut of 10 bring the gaps of 10 songs to 5 dB from their dry
+    // copies, from 9. Deeper gets closer and starts to sound processed.
     const float s = m_params.strength;
-    const float c2 = s > 0.0f ? powf(10.0f, (8.0f + (s - 0.5f) * 18.0f) * 0.1f) : 0.0f;
+    const float c2 = s > 0.0f ? powf(10.0f, (9.8f + (s - 0.5f) * 18.0f) * 0.1f) : 0.0f;
     const float c1 = 0.25f * std::min(1.0f, 2.0f * s);
     float g[kBands];
     const bool on = m_prof.gate(m_params.slight, g);
@@ -742,10 +748,29 @@ void Engine::runHop() {
             // The higher of now and just before: an attack opens the gate at
             // once, and a held note keeps it open.
             const float p = std::max(m_p3[k], m_sm[k]) + 1e-30f;
-            const float keep = 1.0f - (m_k1[k] * m_t1[k] + m_k2[k] * m_t2[k]) / p;
-            m_gain[k] = 1.0f - std::max(sqrtf(std::max(keep, 0.0f)), fl);
+            m_numSum[k + 1] = m_numSum[k] + m_k1[k] * m_t1[k] + m_k2[k] * m_t2[k];
+            m_denSum[k + 1] = m_denSum[k] + p;
         }
-        if (left < 1e-7f) { std::fill(m_k1.begin(), m_k1.end(), 0.0f); std::fill(m_k2.begin(), m_k2.end(), 0.0f); m_idle = true; }
+        // Left to itself each bin's gain jumps 3 dB from hop to hop, out of step
+        // with its neighbours, and that is the sound of a denoiser. So a bin goes by
+        // the sound around it, its gain is evened out with those next to it, and it
+        // opens at once but closes slowly.
+        for (int k = 0; k < half; ++k) {
+            const int w = 2 + k / 25;
+            const int i0 = std::max(0, k - w), i1 = std::min(half, k + w + 1);
+            const float r = (float)((m_numSum[i1] - m_numSum[i0]) / (m_denSum[i1] - m_denSum[i0]));
+            m_lg[k + 2] = r > 0.0f ? logf(std::max(sqrtf(std::max(1.0f - r, 0.0f)), fl)) : 0.0f;
+        }
+        m_lg[0] = m_lg[1] = m_lg[2];
+        m_lg[half + 2] = m_lg[half + 3] = m_lg[half + 1];
+        for (int k = 0; k < half; ++k) {
+            const float * l = &m_lg[k];
+            const float u = (l[0] + l[4] + 2.0f * (l[1] + l[3]) + 3.0f * l[2]) * (1.0f / 9.0f);
+            const float g = u < 0.0f ? expf(u) : 1.0f;
+            m_keep[k] += (g > m_keep[k] ? m_open : m_close) * (g - m_keep[k]);
+            m_gain[k] = 1.0f - m_keep[k];
+        }
+        if (left < 1e-7f) { std::fill(m_k1.begin(), m_k1.end(), 0.0f); std::fill(m_k2.begin(), m_k2.end(), 0.0f); std::fill(m_keep.begin(), m_keep.end(), 1.0f); m_idle = true; }
 
         // 75 % overlap of a squared root-Hann sums to 2.
         const float scale = 1.0f / (2.0f * n);

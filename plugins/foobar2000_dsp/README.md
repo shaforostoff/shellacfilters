@@ -3449,7 +3449,7 @@ dry transfers of the same takes, that is two things:
 | Control | Default | What it does |
 | --- | --- | --- |
 | **Strength** | 0.500 | How much of the tail is taken off. More also costs some music; 0 leaves the tail alone. |
-| **Max cut** | 18 dB | The furthest any part of the sound is turned down. |
+| **Max cut** | 10 dB | The furthest any part of the sound is turned down. Higher leaves less reverb in the gaps and sounds more processed. |
 | **Slight reverb too** | off | Act on faint or short reverb as well. Off, only a track with a strong tail is touched. Some dry records read as slightly reverberated and lose a little with this on. |
 | **Cancel echo** | on | Subtract a distinct echo where one is found, whatever the tail. |
 
@@ -3459,7 +3459,10 @@ copies 17 read −22.5 dB or more and the other 15 −23.3 dB or less, where the
 copies are too (−25 to −35 dB).
 
 **What it gets back.** On those 17 songs the quietest moments were 9 dB louder
-than on the dry copy, and come out 2 dB louder. Loud passages lose about 0.4 dB.
+than on the dry copy, and come out 5 dB louder. Loud passages lose about 0.5 dB.
+A deeper cut with each frequency on its own got to 2 dB, and was heard as a
+denoiser: the gains flickered. Now they move together with their neighbours, open
+at once and close over 120 ms.
 What is under loud music is not recovered: the tail there is masked, and removing
 it would take music.
 
