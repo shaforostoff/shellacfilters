@@ -11,6 +11,13 @@
 #include <mutex>
 #include <string.h>
 
+#if defined(_M_ARM64) || defined(__aarch64__)
+#include <arm_neon.h>
+#define PARAEQ_CALIB_NEON 1
+#else
+#define PARAEQ_CALIB_NEON 0
+#endif
+
 namespace paraeq_calib {
 
 namespace {
@@ -448,6 +455,26 @@ void Resampler::process(const float * in, size_t n, std::vector<float> & out)
         // The output from the phase below and from the one above.
         const float * x = m_buf.data() + at - m_side + 1;
         const float * lo = m_table.data() + (size_t)p * (size_t)taps, * hi = lo + taps;
+#if PARAEQ_CALIB_NEON
+        // Four partial sums for each: one waits for its own last add most of the time.
+        float32x4_t as[4], bs[4];
+        for (int k = 0; k < 4; ++k) as[k] = bs[k] = vdupq_n_f32(0.0f);
+        int i = 0;
+        for (; i + 16 <= taps; i += 16) {
+            for (int k = 0; k < 4; ++k) {
+                const float32x4_t v = vld1q_f32(x + i + 4 * k);
+                as[k] = vfmaq_f32(as[k], v, vld1q_f32(lo + i + 4 * k));
+                bs[k] = vfmaq_f32(bs[k], v, vld1q_f32(hi + i + 4 * k));
+            }
+        }
+        for (; i < taps; i += 4) {
+            const float32x4_t v = vld1q_f32(x + i);
+            as[0] = vfmaq_f32(as[0], v, vld1q_f32(lo + i));
+            bs[0] = vfmaq_f32(bs[0], v, vld1q_f32(hi + i));
+        }
+        const float a = vaddvq_f32(vaddq_f32(vaddq_f32(as[0], as[1]), vaddq_f32(as[2], as[3])));
+        const float b = vaddvq_f32(vaddq_f32(vaddq_f32(bs[0], bs[1]), vaddq_f32(bs[2], bs[3])));
+#else
         float a0 = 0.0f, a1 = 0.0f, a2 = 0.0f, a3 = 0.0f, b0 = 0.0f, b1 = 0.0f, b2 = 0.0f, b3 = 0.0f;
         for (int i = 0; i < taps; i += 4) {
             a0 += x[i] * lo[i];          b0 += x[i] * hi[i];
@@ -456,6 +483,7 @@ void Resampler::process(const float * in, size_t n, std::vector<float> & out)
             a3 += x[i + 3] * lo[i + 3];  b3 += x[i + 3] * hi[i + 3];
         }
         const float a = a0 + a1 + a2 + a3, b = b0 + b1 + b2 + b3;
+#endif
         out.push_back(a + f * (b - a));
         m_pos += m_step;
     }
@@ -517,12 +545,35 @@ void Fft::pass(float * re, float * im, size_t n) const
 
 void Fft::run(float * re, float * im, size_t n, bool inverse) const
 {
-    // Into bit-reversed order; j counts with its bits the other way round.
-    for (size_t i = 0, j = 0; i < n; ++i) {
-        if (j > i) { std::swap(re[i], re[j]); std::swap(im[i], im[j]); }
-        size_t bit = n >> 1;
-        for (; j & bit; bit >>= 1) j ^= bit;
-        j |= bit;
+    // Into bit-reversed order. Of an index's bits the top h are a and the
+    // bottom h are c turned round, which trade places with c and a turned
+    // round; a middle bit, if their number is odd, stays. So each pair is met
+    // once, at a < c, with no test to mispredict.
+    unsigned bits = 0;
+    while (((size_t)1 << bits) < n) ++bits;
+    const unsigned h = bits / 2, top = bits - h;
+    const size_t side = (size_t)1 << h;
+    unsigned short rev[(size_t)1 << (kCorrOrder / 2)];      // no transform is larger
+    rev[0] = 0;
+    for (size_t i = 1; i < side; ++i) rev[i] = (unsigned short)((rev[i >> 1] >> 1) | ((i & 1) << (h - 1)));
+    // Eight a by eight c at a time, differing in their top bits: turned round
+    // those are neighbours, so each cache line fetched is used eight times.
+    const unsigned low = h > 3 ? h - 3 : 0;
+    const size_t tile = (size_t)1 << (h - low), tiles = (size_t)1 << low;
+    for (size_t mid = 0; mid < ((size_t)1 << top); mid += side) {
+        for (size_t a0 = 0; a0 < tiles; ++a0) {
+            for (size_t c0 = 0; c0 < tiles; ++c0) {
+                for (size_t s = 0; s < tile; ++s) {
+                    const size_t a = (s << low) + a0;
+                    for (size_t t = s + (a0 < c0 ? 0 : 1); t < tile; ++t) {
+                        const size_t c = (t << low) + c0;
+                        const size_t i = (a << top) + mid + rev[c], j = (c << top) + mid + rev[a];
+                        std::swap(re[i], re[j]);
+                        std::swap(im[i], im[j]);
+                    }
+                }
+            }
+        }
     }
     // Backwards is forwards with the two parts changing places.
     if (inverse) std::swap(re, im);
