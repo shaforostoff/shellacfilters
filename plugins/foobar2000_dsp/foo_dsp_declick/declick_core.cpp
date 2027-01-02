@@ -1921,9 +1921,102 @@ void shapeCorrNeon(const double * G, int Lg, int L, const double * e,
 #undef DECLICK_SHAPE_ACC
 }
 
+//! Two dotNeon()s at once, each to the bit: eight chains for the four FMA
+//! pipes, where dot2Base()'s plain multiplies and adds were the largest single
+//! cost of a song on an M1.
+void dot2Neon(const double * x0, const double * y0, int n0,
+              const double * x1, const double * y1, int n1,
+              double * r0, double * r1) {
+    const float64x2_t z = vdupq_n_f64(0.0);
+    float64x2_t a0 = z, a1 = z, a2 = z, a3 = z;
+    float64x2_t b0 = z, b1 = z, b2 = z, b3 = z;
+    const int e0 = (n0 > 0) ? (n0 & ~7) : 0, e1 = (n1 > 0) ? (n1 & ~7) : 0;
+    const int both = (e0 < e1) ? e0 : e1;
+#define DECLICK_DOT8(s0, s1, s2, s3, x, y)                                     \
+        s0 = vfmaq_f64(s0, vld1q_f64((x) + i),     vld1q_f64((y) + i));     \
+        s1 = vfmaq_f64(s1, vld1q_f64((x) + i + 2), vld1q_f64((y) + i + 2)); \
+        s2 = vfmaq_f64(s2, vld1q_f64((x) + i + 4), vld1q_f64((y) + i + 4)); \
+        s3 = vfmaq_f64(s3, vld1q_f64((x) + i + 6), vld1q_f64((y) + i + 6))
+    int i = 0;
+    for (; i < both; i += 8) {
+        DECLICK_DOT8(a0, a1, a2, a3, x0, y0);
+        DECLICK_DOT8(b0, b1, b2, b3, x1, y1);
+    }
+    for (i = both; i < e0; i += 8) { DECLICK_DOT8(a0, a1, a2, a3, x0, y0); }
+    for (i = both; i < e1; i += 8) { DECLICK_DOT8(b0, b1, b2, b3, x1, y1); }
+#undef DECLICK_DOT8
+    auto close = [](float64x2_t s0, float64x2_t s1, float64x2_t s2, float64x2_t s3,
+                    const double * x, const double * y, int k, int n) {
+        for (; k + 2 <= n; k += 2) s0 = vfmaq_f64(s0, vld1q_f64(x + k), vld1q_f64(y + k));
+        double acc = vaddvq_f64(vaddq_f64(vaddq_f64(s0, s1), vaddq_f64(s2, s3)));
+        if (k < n) acc += x[k] * y[k];
+        return acc;
+    };
+    *r0 = close(a0, a1, a2, a3, x0, y0, e0, n0);
+    *r1 = close(b0, b1, b2, b3, x1, y1, e1, n1);
+}
+
+//! frameSelectAvx2(), W bins at a time in pairs; the last ones through a copy,
+//! so that nothing past nb is read or written.
+template <int L, bool I>
+void frameSelectNeon(const double * const * frames, int n, int nb,
+                     double frac, double * q) {
+    enum { K = L + 1 + (I ? 1 : 0), V = (K <= 4) ? 4 : 2, W = 2 * V };
+    for (int b = 0; b < nb; b += W) {
+        const int left = (nb - b < (int)W) ? nb - b : (int)W;
+        float64x2_t s[K][V];
+        for (int i = 0; i < (int)K; ++i)
+            for (int v = 0; v < (int)V; ++v) s[i][v] = vdupq_n_f64(HUGE_VAL);
+        for (int j = 0; j < n; ++j) {
+            const double * p = frames[j] + b;
+            double tail[W];
+            if (left < (int)W) {
+                for (int k = 0; k < (int)W; ++k) tail[k] = (k < left) ? p[k] : 0.0;
+                p = tail;
+            }
+            for (int v = 0; v < (int)V; ++v) {
+                float64x2_t x = vld1q_f64(p + 2 * v);
+                for (int i = 0; i < (int)K; ++i) {
+                    const float64x2_t lo = vminq_f64(s[i][v], x);
+                    x = vmaxq_f64(s[i][v], x);
+                    s[i][v] = lo;
+                }
+            }
+        }
+        double r[W];
+        for (int v = 0; v < (int)V; ++v) vst1q_f64(r + 2 * v, s[L][v]);
+        if (I) {
+            double hi[W];
+            for (int v = 0; v < (int)V; ++v) vst1q_f64(hi + 2 * v, s[L + (I ? 1 : 0)][v]);
+            for (int k = 0; k < (int)W; ++k) r[k] += frac * (hi[k] - r[k]);
+        }
+        for (int k = 0; k < left; ++k) q[b + k] = r[k];
+    }
+}
+
+bool frameQuantileNeon(const double * const * frames, int n, int nb,
+                       const QuantilePos & p, double * q) {
+    switch (p.lo * 2 + (p.interpolate ? 1 : 0)) {
+    case 0:  frameSelectNeon<0, false>(frames, n, nb, p.frac, q); break;
+    case 1:  frameSelectNeon<0, true >(frames, n, nb, p.frac, q); break;
+    case 2:  frameSelectNeon<1, false>(frames, n, nb, p.frac, q); break;
+    case 3:  frameSelectNeon<1, true >(frames, n, nb, p.frac, q); break;
+    case 4:  frameSelectNeon<2, false>(frames, n, nb, p.frac, q); break;
+    case 5:  frameSelectNeon<2, true >(frames, n, nb, p.frac, q); break;
+    case 6:  frameSelectNeon<3, false>(frames, n, nb, p.frac, q); break;
+    case 7:  frameSelectNeon<3, true >(frames, n, nb, p.frac, q); break;
+    case 8:  frameSelectNeon<4, false>(frames, n, nb, p.frac, q); break;
+    case 9:  frameSelectNeon<4, true >(frames, n, nb, p.frac, q); break;
+    case 10: frameSelectNeon<5, false>(frames, n, nb, p.frac, q); break;
+    case 11: frameSelectNeon<5, true >(frames, n, nb, p.frac, q); break;
+    default: return false;    // further up: the sorted windows, not more of these
+    }
+    return true;
+}
+
 // The scalar FFT pass vectorises as it stands, two doubles to a register.
 const Kernels kNeonKernels = { filterNeon, autocorrNeon, fftPairBase, fftOneBase,
-                               sortedRowBase, dot2Base, shapeCorrNeon, flankAddBase, nullptr,
+                               sortedRowBase, dot2Neon, shapeCorrNeon, flankAddBase, frameQuantileNeon,
                                binUnpackBase, smooth7Base, floorGainBase, "neon" };
 
 #endif // DECLICK_NEON
@@ -2394,7 +2487,11 @@ bool levinson(const double * r, int order, double * a) {
 
     for (int i = 1; i <= order; ++i) {
         double acc = r[i];
+#if DECLICK_NEON
+        if (rev) acc += dotNeon(&a[1], &rrevBuf[order - i + 1], i - 1);
+#else
         if (rev) acc += dot(&a[1], &rrevBuf[order - i + 1], i - 1);
+#endif
         else for (int j = 1; j < i; ++j) acc += a[j] * r[i - j];
         const double k = -acc / err;
         if (!(k > -1.0 && k < 1.0)) return i > 1;   // lost positive definiteness
@@ -2411,6 +2508,14 @@ bool levinson(const double * r, int order, double * a) {
             _mm_storeu_pd(a + j, _mm_add_pd(lo, _mm_mul_pd(kk, hi)));
             const __m128d nh = _mm_add_pd(hi, _mm_mul_pd(kk, lo));
             _mm_storeu_pd(a + i - j - 1, _mm_shuffle_pd(nh, nh, 1));
+        }
+#elif DECLICK_NEON
+        for (; 2 * j + 2 < i; j += 2) {             // the same, with FMA
+            const float64x2_t lo = vld1q_f64(a + j), far2 = vld1q_f64(a + i - j - 1);
+            const float64x2_t hi = vextq_f64(far2, far2, 1);
+            vst1q_f64(a + j, vfmaq_n_f64(lo, hi, k));
+            const float64x2_t nh = vfmaq_n_f64(hi, lo, k);
+            vst1q_f64(a + i - j - 1, vextq_f64(nh, nh, 1));
         }
 #endif
         for (; j <= i / 2; ++j) {
