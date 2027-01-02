@@ -21,7 +21,7 @@ int main(int argc, char ** argv) {
     if (argc < 3) {
         printf("deverb_cli <in.wav> <out.wav|-> [options]     -: only measure\n"
                "  -s <0..1>    Strength (default 0.5: the tail as measured)\n"
-               "  -m <dB>      Max cut (default 18)\n"
+               "  -m <dB>      Max cut (default 10)\n"
                "  --slight     Act on faint reverb too\n"
                "  --no-echo    Leave a distinct echo in\n"
                "  --delta      Write what is removed\n"
