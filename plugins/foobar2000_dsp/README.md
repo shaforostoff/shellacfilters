@@ -1,16 +1,17 @@
 # foobar2000 DSP components
 
-Five DSPs for restoring 78s and vinyl transfers:
+Six DSPs for restoring 78s and vinyl transfers:
 
 | Component | What it is |
 | --- | --- |
 | **foo_dsp_decrackle** | A port of the Airwindows **DeCrackle** plug-in, verified **bit-identical** to the VST source. Best on stereo material. |
 | **foo_dsp_declick** | An autoregressive detect-and-interpolate declicker. **Use this one for mono shellac** — see [Which one to use](#which-one-to-use). |
 | **foo_dsp_dehum** | Finds continuous narrowband tones by itself and cancels them. For hum, which is a different defect from clicks and needs a different instrument. Zero latency. |
+| **foo_dsp_deverb** | Takes added reverberation off reissues: measures the reverb on each track from the file, turns its tail down in the gaps and cancels a distinct echo. Dry records pass through to the bit. Windows only. |
 | **foo_dsp_paraeq** | A console channel equaliser with a curve editor, for the tone of the transfer once the defects are out of it. Also a Default UI element, so it can live in the main window. Zero latency. |
 | **foo_dsp_retune** | Varispeed: speed and pitch together, as a turntable running fast or slow, for records cut or transferred at the wrong speed. Reads in per cent and cents, takes either typed. Also a Default UI element. |
 
-All five:
+All six:
 
 * Target **foobar2000 1.5 and later**, 32-bit and 64-bit.
 * Build with **CMake**, so any Visual Studio from 2017 15.7 onward works.
@@ -69,6 +70,7 @@ below, and a `.dll` for a DAW is not a foobar2000 component):
 | `foo_dsp_decrackle-1.0.0.fb2k-component` | Installable component, both architectures in one file |
 | `foo_dsp_declick-1.1.5.fb2k-component` | Same, for the declicker |
 | `foo_dsp_dehum-1.1.4.fb2k-component` | Same, for the dehummer |
+| `foo_dsp_deverb-1.0.0.fb2k-component` | Same, for the reverb remover |
 | `*-symbols.zip` | PDBs — keep these, they are what makes a foobar2000 crash report readable |
 
 Install by dragging the `.fb2k-component` onto foobar2000, or via
@@ -3430,6 +3432,46 @@ is what **Frequency** is for.
 
 ---
 
+## Deverb parameters
+
+Many reissues of old records had reverb added. Measured on 28 of them against
+dry transfers of the same takes, that is two things:
+
+* **A tail**, mostly 2–5 s long and 10–20 dB below the music, heard in the gaps.
+  The unit it came from is not known, so it cannot be subtracted as a waveform.
+  Its level can be predicted from what was played before it, and each part of
+  the sound is turned down by as much as that prediction explains.
+* **A distinct echo**, on a few: 115.7 ms on four songs by two orchestras, which
+  points to the reissue rather than the studio. That is subtracted as a
+  waveform, and the music under it is left whole. Its strength is followed
+  through the song, since on some it changes.
+
+| Control | Default | What it does |
+| --- | --- | --- |
+| **Strength** | 0.500 | How much of the tail is taken off. More also costs some music; 0 leaves the tail alone. |
+| **Max cut** | 18 dB | The furthest any part of the sound is turned down. |
+| **Slight reverb too** | off | Act on faint or short reverb as well. Off, only a track with a strong tail is touched. Some dry records read as slightly reverberated and lose a little with this on. |
+| **Cancel echo** | on | Subtract a distinct echo where one is found, whatever the tail. |
+
+**What counts as strong.** The tail is read as one figure, the mean of its three
+strongest bands; the track is faded in from −23.4 to −22.4 dB. Of 32 reverberated
+copies 17 read −22.5 dB or more and the other 15 −23.3 dB or less, where the dry
+copies are too (−25 to −35 dB).
+
+**What it gets back.** On those 17 songs the quietest moments were 9 dB louder
+than on the dry copy, and come out 2 dB louder. Loud passages lose about 0.4 dB.
+What is under loud music is not recovered: the tail there is masked, and removing
+it would take music.
+
+**In the chain.** Put it ahead of Retune and any resampler: the echo is at a
+fixed delay, and is cancelled only at the file's own sample rate. The whole track
+(its first six minutes) is measured before its first sound is let through, so a
+track can start a second or two late; after five seconds it starts anyway and the
+reverb fades out when the answer arrives. Streams cannot be read ahead and pass
+through untouched. The console prints what was found on each track.
+
+---
+
 ## DeCrackle parameters
 
 Reachable through **Preferences → Playback → DSP Manager**; add *DeCrackle
@@ -4460,6 +4502,9 @@ foo_dsp_dehum/                    same layout, dehum_core.{h,cpp} etc., plus
   dehum_scout.{h,cpp}             reads the opening of the playing file on a
                                   worker thread so the detector does not have to
                                   find the line the slow way
+foo_dsp_deverb/                   same layout, deverb_core.{h,cpp} etc., plus
+  deverb_scout.{h,cpp}            measures the whole playing file on a worker
+                                  thread; the DSP waits for it at a track start
 foo_dsp_paraeq/                   same layout, paraeq_core.{h,cpp} etc., plus
   paraeq_editor.{h,cpp}           the owner-drawn curve editor, used unchanged by
                                   the modal dialog, by the UI element and - via
@@ -4471,6 +4516,8 @@ tools/
   declick_cli.cpp                 ditto for the declicker
   dehum_cli.cpp                   ditto for the dehummer; also reports the lines
                                   it found and where the tracker put them
+  deverb_cli.cpp                  ditto for the reverb remover; prints the tail
+                                  and the echo it measured
   wav_io.h                        minimal WAV reader/writer
 tests/
   decrackle_reference.h           verbatim Airwindows VST source, used as an oracle
@@ -4479,6 +4526,7 @@ tests/
   declick_rt_verify.cpp           counts audio-thread allocations, requires zero
   declick_vst_verify.cpp          the WinVST port vs. the core it shares
   dehum_verify.cpp                FFT, notch, tracker and detector vs. references
+  deverb_verify.cpp               the reverb remover vs. a known tail and echo
   dehum_rt_verify.cpp             ditto for the dehummer's audio thread
   retune_rt_verify.cpp            ditto for the resampler, stop and start included
   dehum_vst_verify.cpp            the WinVST dehummer vs. the core it shares

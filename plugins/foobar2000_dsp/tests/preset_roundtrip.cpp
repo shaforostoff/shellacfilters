@@ -15,6 +15,7 @@
 #include "../foo_dsp_declick/declick_preset.h"
 #include "../foo_dsp_decrackle/decrackle_preset.h"
 #include "../foo_dsp_dehum/dehum_preset.h"
+#include "../foo_dsp_deverb/deverb_preset.h"
 #include "../foo_dsp_paraeq/paraeq_preset.h"
 
 #include <stdio.h>
@@ -439,6 +440,36 @@ int main() {
         b.finish(dehum_preset::guid(), short_);
         check(dehum_preset::parse(short_) == Params::defaults(),
               "a truncated preset falls back to the defaults");
+    }
+
+    // Deverb: every field off its default, a foreign preset and a truncated one.
+    {
+        using deverb::Params;
+        Params p;
+        p.strength = 0.3125f;
+        p.maxCut   = 22.0f;
+        p.slight   = true;
+        p.echo     = false;
+        p.delta    = true;
+        dsp_preset_impl preset;
+        deverb_preset::make(p, preset, true);
+        bool bypassed = false;
+        printf("deverb round-trip\n");
+        check(deverb_preset::parse(preset, &bypassed) == p, "parameters");
+        check(bypassed, "bypass");
+
+        dsp_preset_impl foreign;
+        GUID other = deverb_preset::guid();
+        other.Data1 ^= 1;
+        foreign.set_owner(other);
+        foreign.set_data("junk", 4);
+        check(deverb_preset::parse(foreign) == Params::defaults(), "a foreign preset falls back to the defaults");
+
+        dsp_preset_impl short_;
+        dsp_preset_builder b;
+        b << (t_uint32)deverb_preset::version << 0.25f;
+        b.finish(deverb_preset::guid(), short_);
+        check(deverb_preset::parse(short_) == Params::defaults(), "a truncated preset falls back to the defaults");
     }
 
     // 9. And for the equaliser, which has the most fields of the four and four

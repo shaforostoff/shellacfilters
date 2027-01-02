@@ -592,7 +592,8 @@ int wmain(int argc, wchar_t ** argv) {
     // is longer than Declick's seven-second warm start, so both hold, warm and
     // hand back.
     if (std::strncmp(name.get_ptr(), "Declick", 7) == 0
-        || std::strncmp(name.get_ptr(), "Dehum", 5) == 0) {
+        || std::strncmp(name.get_ptr(), "Dehum", 5) == 0
+        || std::strncmp(name.get_ptr(), "Deverb", 6) == 0) {
         instance->flush();
         const metadb_handle_ptr a = fb2k::service_new<fake_track>("file://smoke-a.flac");
         const metadb_handle_ptr b = fb2k::service_new<fake_track>("file://smoke-b.flac");
@@ -816,7 +817,8 @@ int wmain(int argc, wchar_t ** argv) {
     // --- View > DSP window ---------------------------------------------------
     // Everything happens on this thread: the window is not modal.
     if (wcsstr(dllPath.c_str(), L"foo_dsp_declick.dll") != NULL
-        || wcsstr(dllPath.c_str(), L"foo_dsp_dehum.dll") != NULL) {
+        || wcsstr(dllPath.c_str(), L"foo_dsp_dehum.dll") != NULL
+        || wcsstr(dllPath.c_str(), L"foo_dsp_deverb.dll") != NULL) {
         mainmenu_commands::ptr menu;
         for (service_factory_base * f = client->get_service_list(); f != NULL; f = f->__internal__next) {
             service_ptr_t<service_base> svc;

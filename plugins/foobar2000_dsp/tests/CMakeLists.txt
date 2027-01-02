@@ -12,6 +12,8 @@
 #                        plugins/WinVST/vst2_shim, not Steinberg's SDK. No SDK.
 #   dehum_verify       - the dehummer's FFT, notch, frequency tracker and
 #                        detector against independent references. No SDK.
+#   deverb_verify      - the reverb remover against a known tail and a known
+#                        echo; dry sound bit-exact; no allocation running. No SDK.
 #   dehum_rt_verify    - same allocation count for the dehummer, whose detector
 #                        runs on the audio thread. No SDK.
 #   dehum_vst_verify   - the WinVST port of the dehummer vs. the core it shares.
@@ -132,6 +134,22 @@ endif()
 
 add_test(NAME dehum_verify COMMAND dehum_verify)
 set_target_properties(dehum_verify PROPERTIES FOLDER "tests")
+
+# The reverb remover, against sound with a known tail and a known echo on it.
+add_executable(deverb_verify
+    deverb_verify.cpp
+    "${CMAKE_CURRENT_SOURCE_DIR}/../foo_dsp_deverb/deverb_core.cpp"
+)
+
+target_include_directories(deverb_verify PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/../foo_dsp_deverb")
+
+if(MSVC)
+    target_compile_options(deverb_verify PRIVATE /W4)
+endif()
+
+add_test(NAME deverb_verify COMMAND deverb_verify)
+set_target_properties(deverb_verify PROPERTIES FOLDER "tests")
 
 # ---------------------------------------------------------------------------
 # Dehum's audio thread must not touch the heap either - and it has more to get
@@ -478,6 +496,8 @@ add_executable(preset_roundtrip
     "${CMAKE_CURRENT_SOURCE_DIR}/../foo_dsp_decrackle/decrackle_core.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../foo_dsp_dehum/dehum_preset.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../foo_dsp_dehum/dehum_core.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../foo_dsp_deverb/deverb_preset.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../foo_dsp_deverb/deverb_core.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../foo_dsp_paraeq/paraeq_preset.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../foo_dsp_paraeq/paraeq_core.cpp"
 )
@@ -488,6 +508,7 @@ target_include_directories(preset_roundtrip PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/../foo_dsp_declick"
     "${CMAKE_CURRENT_SOURCE_DIR}/../foo_dsp_decrackle"
     "${CMAKE_CURRENT_SOURCE_DIR}/../foo_dsp_dehum"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../foo_dsp_deverb"
     "${CMAKE_CURRENT_SOURCE_DIR}/../foo_dsp_paraeq")
 
 target_link_libraries(preset_roundtrip PRIVATE fb2k::sdk)
@@ -530,7 +551,7 @@ else()
         VERBATIM)
 
     add_dependencies(component_smoke foo_dsp_decrackle foo_dsp_declick foo_dsp_dehum
-                     foo_dsp_paraeq foo_dsp_retune)
+                     foo_dsp_deverb foo_dsp_paraeq foo_dsp_retune)
 
     add_test(NAME smoke_decrackle
              COMMAND component_smoke "$<TARGET_FILE:foo_dsp_decrackle>" "${FB2K_RUNTIME_DIR}"
@@ -540,6 +561,9 @@ else()
                      --dialog 201 --slider 2001 --label 2011)
     add_test(NAME smoke_dehum
              COMMAND component_smoke "$<TARGET_FILE:foo_dsp_dehum>" "${FB2K_RUNTIME_DIR}"
+                     --dialog 301 --slider 3001 --label 3011)
+    add_test(NAME smoke_deverb
+             COMMAND component_smoke "$<TARGET_FILE:foo_dsp_deverb>" "${FB2K_RUNTIME_DIR}"
                      --dialog 301 --slider 3001 --label 3011)
     # --editor instead of --slider: the equaliser's dialog is owner-drawn, so
     # there is no trackbar to move and the probe types at the editor instead.
@@ -551,7 +575,7 @@ else()
              COMMAND component_smoke "$<TARGET_FILE:foo_dsp_retune>" "${FB2K_RUNTIME_DIR}"
                      --dialog 501 --editor 5002)
     # These open a real modal window; do not let them wedge CI.
-    set_tests_properties(smoke_decrackle smoke_declick smoke_dehum smoke_paraeq smoke_retune
+    set_tests_properties(smoke_decrackle smoke_declick smoke_dehum smoke_deverb smoke_paraeq smoke_retune
                          PROPERTIES TIMEOUT 120)
     set_target_properties(component_smoke PROPERTIES FOLDER "tests")
 endif()

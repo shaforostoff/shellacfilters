@@ -198,9 +198,10 @@ endif()
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/fb2k_sdk.cmake")
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/fb2k_component.cmake")
 
-# Decrackle has no macOS port.
+# Decrackle and Deverb have no macOS port.
 if(WIN32)
     add_subdirectory(foo_dsp_decrackle)
+    add_subdirectory(foo_dsp_deverb)
 endif()
 add_subdirectory(foo_dsp_declick)
 add_subdirectory(foo_dsp_dehum)

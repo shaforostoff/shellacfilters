@@ -67,8 +67,8 @@
 param(
     [ValidateSet('x86', 'x64')]
     [string[]] $Arch = @('x86', 'x64'),
-    [ValidateSet('foo_dsp_decrackle', 'foo_dsp_declick', 'foo_dsp_dehum', 'foo_dsp_paraeq', 'foo_dsp_retune')]
-    [string[]] $Component = @('foo_dsp_decrackle', 'foo_dsp_declick', 'foo_dsp_dehum', 'foo_dsp_paraeq', 'foo_dsp_retune'),
+    [ValidateSet('foo_dsp_decrackle', 'foo_dsp_declick', 'foo_dsp_dehum', 'foo_dsp_deverb', 'foo_dsp_paraeq', 'foo_dsp_retune')]
+    [string[]] $Component = @('foo_dsp_decrackle', 'foo_dsp_declick', 'foo_dsp_dehum', 'foo_dsp_deverb', 'foo_dsp_paraeq', 'foo_dsp_retune'),
     [string]   $Toolset = '',
     [string]   $Generator = '',
     [ValidateSet('SSE2', 'AVX', 'AVX2')]

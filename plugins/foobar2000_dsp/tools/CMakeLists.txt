@@ -50,6 +50,22 @@ endif()
 
 set_target_properties(dehum_cli PROPERTIES FOLDER "tools")
 
+add_executable(deverb_cli
+    deverb_cli.cpp
+    wav_io.h
+    "${CMAKE_CURRENT_SOURCE_DIR}/../foo_dsp_deverb/deverb_core.cpp"
+)
+
+target_include_directories(deverb_cli PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../foo_dsp_deverb")
+
+if(MSVC)
+    target_compile_options(deverb_cli PRIVATE /W4)
+endif()
+
+set_target_properties(deverb_cli PROPERTIES FOLDER "tools")
+
 # The ParaEQ room calibration over real hardware: plays through one device,
 # records another, and runs the same analyser and WASAPI capture as the
 # foobar2000 window. Windows only.
