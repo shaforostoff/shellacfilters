@@ -1228,6 +1228,46 @@ void testFineMask() {
     if (!(qOn > 0.9 * qOff && qOn < 1.1 * qOff)) { printf("  FAIL  the back-off changes the quiet passages\n"); ++g_failures; }
 }
 
+//! The click share: the same random clicks, dense enough to open the body key,
+//! alone and under steady tones in 6-10 kHz that outweigh them there. The body
+//! key opens on both; the share leaves it as it is on the first, to the bit,
+//! and holds it shut on the second, to the bit what a shut key gives.
+void testClickShare() {
+    printf("the click share of the body key\n");
+    const double sr = 44100.0;
+    const size_t N = (size_t)(8.0 * sr);
+    std::vector<double> clicks(N), loud(N);
+    Rng rng(1957u);
+    for (size_t i = 0; i < N; ++i) clicks[i] = 0.002 * rng.centred();
+    for (size_t i = 500; i + 2 < N; i += 200 + (rng.next() % 400)) {
+        const double a = (rng.next() & 1u) ? 0.1 : -0.1;
+        clicks[i] += a; clicks[i + 1] -= 0.6 * a;
+    }
+    for (size_t i = 0; i < N; ++i) {
+        const double w = 6.283185307 * (double)i / sr;
+        loud[i] = clicks[i] + 0.05 * (sin(w * 7000.0) + sin(w * 8300.0));
+    }
+    Params p = Params::defaults();
+    const auto off = [](Config & c) { c.bodyShare = 0; };
+    const auto shut = [](Config & c) { c.bodyRate0 = 1e9; c.bodyRate1 = 2e9; };
+    for (int w = 0; w < 2; ++w) {
+        const std::vector<double> & x = w ? loud : clicks;
+        Config cfg;
+        cfg.compute(p, sr);
+        Channel ch;
+        ch.configure(cfg);
+        ch.push(&x[0], N, 1);
+        const std::vector<double> on = runChannel(x, p, sr);
+        const std::vector<double> without = runChannel(x, p, sr, off), closed = runChannel(x, p, sr, shut);
+        printf("  %-22s share %.1f dB, %s\n", w ? "under loud tones" : "clicks alone", ch.clickShare(),
+               on == without ? "key as it was" : on == closed ? "key shut" : "in between");
+        if (without == closed) { printf("  FAIL  the body key never opened\n"); ++g_failures; }
+        if (on != (w ? closed : without)) {
+            printf("  FAIL  the share should %s\n", w ? "hold the key shut" : "leave the key as it is"); ++g_failures;
+        }
+    }
+}
+
 //! The surface key: notes over a floor of small random clicks, over plain
 //! noise of the same level, and over the clicks 15 dB down. It opens on the
 //! first alone, from surfaceMin on, and where it is shut the output is the
@@ -1416,6 +1456,7 @@ int main() {
     testPopBusy();
     testFloorCap();
     testFineMask();
+    testClickShare();
     testSurfaceKey();
     testPopLoud();
 

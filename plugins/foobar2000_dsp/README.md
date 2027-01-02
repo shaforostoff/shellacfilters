@@ -1463,6 +1463,45 @@ stage took at 0.5–1 kHz was music, and no measure of crackle depended on it:
 * The band is 93 bins at 44.1 kHz instead of 116, so the open stage is a
   little cheaper.
 
+#### Clicks without a body: the click share
+
+The body key counts strong runs, and a count does not say how large the clicks
+are beside the music. Seven Di Sarli sides from an LP of 1956–58 have 40–85 of
+them a second, at random as crackle comes, so the key opened. But those clicks
+are small, there is no body under them at 1–3 kHz, and the stage took music.
+Cleaner copies of the same takes, lined up with `shellac-vinyl-transfer-aligner`,
+show it: the output was further from the clean copy than the untouched LP was.
+
+So the key is scaled by the share of 6–10 kHz that the repair takes as clicks,
+over the last 60 s (`--body-share-mem`): nothing of it at −14 dB
+(`--body-share0`), all of it from −11 dB (`--body-share1`). The flank repair,
+the fine stage and the others that follow the body key follow this too; the
+carpet and surface keys are not scaled. Nor are the low pops, which open on the
+body key as before: a thump does not go by the clicks' size. `--body-share 0` is the key as it was.
+
+Distance from the clean copy against the untouched transfer's, dB (below 0 is
+closer), and the music lost, before → after:
+
+| | 1–2 kHz | 2–3 kHz | 3–4.5 kHz | music lost, 2–3 kHz |
+|---|---|---|---|---|
+| seven LP sides | +0.69 → +0.16 | +0.57 → +0.16 | +0.26 → +0.08 | 0.48 → 0.10 |
+| 44 shellac transfers | +0.18 → +0.16 | −0.29 → −0.28 | −0.53 → −0.53 | 0.34 → 0.33 |
+
+* On the squirt tracks the stage was made for, what changes is at least 33 dB
+  under what is removed, or nothing at all (*Cuatro compases*, *Bailao*,
+  *Muñeca brava*, *Viejo ciego*, *Tu olvido*).
+* The thresholds were set on these same records, so the table shows the fit.
+  One record checks it from outside: D'Arienzo's *El irresistible* of 1954, the
+  hissy transfer against the clean one. Its clicks are at −19 dB, the stages
+  take 5.6 dB less from it, and that was music: +1.41 → −0.14 dB at 1–2 kHz,
+  +0.76 → −0.33 dB at 2–3 kHz.
+* Above 4.5 kHz the LP sides keep up to 0.2 dB more of their noise.
+* It does not help the shellacs where the stage takes music although the clicks
+  are loud (*El pollito*, *La madrugada*, *Naranjo en flor*): no measure tried told
+  those from the ones it helps, nor did the band's level over its floor.
+* It costs two band filters, at most 4 % of the core's time; where the key
+  stays shut, the stages it saves more than pay for them.
+
 ### The top band of dense crackle: the fine stage
 
 **What was left.** Four of Tanturi's sample-aligned decrackled pairs were the

@@ -2396,6 +2396,8 @@ void Config::compute(const Params & pIn, double sampleRate) {
     // 88.2 and 96.
     fanoBlocks = (int)floor(sampleRate / 44100.0 + 0.5);
     if (fanoBlocks < 1) fanoBlocks = 1;
+    bodyShareOn = (body && bodyShare && bodyShareLo > 0.0 && bodyShareHi > bodyShareLo
+                   && bodyShareHi < 0.45 * sampleRate) ? 1 : 0;
     // The surface key's frames are four of those. Its band has to fit.
     surfaceHist = 0;
     if (surface && surfaceLo > 0.0 && surfaceHi > surfaceLo && surfaceHi < 0.45 * sampleRate) {
@@ -2749,6 +2751,7 @@ void Channel::configure(const Config & cfg) {
     // The surface key: the ring's powers and kurtoses, and room to select in.
     m_sfRing.assign(3 * (size_t)cfg.surfaceHist, 0.0f);
     if (cfg.surfaceHist > 0) bandSections(m_sfB, cfg.surfaceLo, cfg.surfaceHi, cfg.rate);
+    if (cfg.bodyShareOn) bandSections(m_csB, cfg.bodyShareLo, cfg.bodyShareHi, cfg.rate);
 
     // The shape fit: three shapes of at most kShapeMax either side, the same
     // through the model, and per-block scratch, all at the envelope.
@@ -3400,6 +3403,7 @@ void Channel::copyWarm(To & to, const From & w) {
     to.m_nWarmT = w.m_nWarmT;
     std::copy(w.m_nWarm.begin(), w.m_nWarm.end(), to.m_nWarm.begin());
     to.m_sf = w.m_sf;
+    to.m_cs = w.m_cs;
     std::copy(w.m_sfRing.begin(), w.m_sfRing.end(), to.m_sfRing.begin());
     to.m_h = w.m_h;
     to.m_h.ready = false;       // the floors are taken again from the ring
@@ -3567,6 +3571,7 @@ void Channel::resetPath() {
 
 void Channel::resetCarpet() {
     m_c = Carpet();
+    m_cs = ClickShare();
     m_sf = Surface();       // `have` is 0, so the ring's old frames are out
     m_h = Hiss();           // likewise
 }
@@ -4698,7 +4703,10 @@ void Channel::step() {
         if (m_bRateHave < (int)m_bRate.size()) ++m_bRateHave;
         m_bKey[(size_t)m_bKeyPos] = bodyKey();
         if (++m_bKeyPos >= (int)m_bKey.size()) m_bKeyPos = 0;
+        // As far as the clicks are large enough beside the music to have a body.
+        if (m_cfg.bodyShareOn && fresh) shareBlock();
         m_bOwn = m_bBeta = bodyBeta();
+        if (m_cfg.bodyShareOn) m_bBeta *= m_cs.key;
         // And the surface key, as the last block left it.
         m_bBeta = dmax(m_bBeta, m_sf.key);
     }
@@ -5237,7 +5245,7 @@ void Channel::popTail(int from, double pk, double sig, double * z) {
 //! samples from any taken, and so on. See Config::pop.
 void Channel::popFrame(int64_t j0) {
     // Under the surface key alone only the loud pops. See Config::popLoudT.
-    const bool full = !m_cfg.popKey || dmax(m_sf.key > 0.0 ? m_bOwn : m_bBeta, m_c.key) > 0.0;
+    const bool full = !m_cfg.popKey || dmax(m_bOwn, m_c.key) > 0.0;
     const bool loudOn = m_cfg.popLoudT > 0.0 && m_sf.key > 0.0;
     if (!full && !loudOn) return;
     const int P = (int)kPopP, N = (int)kPopN, H = (int)kPopH, Lmax = (int)kPopLmax, P1 = P + 1;
@@ -6025,6 +6033,43 @@ double Channel::fanoKey(double K, double F, double wf) const {
     const double pf = (fs > 0.0) ? dmin(dmax((m_cfg.fano0 - F) / fs, 0.0), 1.0)
                                  : (F <= m_cfg.fano1 ? 1.0 : 0.0);
     return pr * pf;
+}
+
+//! The band's power in n samples of x, through the four sections B with state z.
+static double bandPower(const double * x, int n, const double * B, double * z) {
+    double z00 = z[0], z01 = z[1], z10 = z[2], z11 = z[3];
+    double z20 = z[4], z21 = z[5], z30 = z[6], z31 = z[7], e = 0.0;
+    for (int i = 0; i < n; ++i) {
+        double y = x[i], o;
+        o = B[0] * y + z00;  z00 = B[1] * y - B[3] * o + z01;    z01 = B[2] * y - B[4] * o;    y = o;
+        o = B[5] * y + z10;  z10 = B[6] * y - B[8] * o + z11;    z11 = B[7] * y - B[9] * o;    y = o;
+        o = B[10] * y + z20; z20 = B[11] * y - B[13] * o + z21;  z21 = B[12] * y - B[14] * o;  y = o;
+        o = B[15] * y + z30; z30 = B[16] * y - B[18] * o + z31;  z31 = B[17] * y - B[19] * o;  y = o;
+        e += y * y;
+    }
+    z[0] = z00; z[1] = z01; z[2] = z10; z[3] = z11;
+    z[4] = z20; z[5] = z21; z[6] = z30; z[7] = z31;
+    return e;
+}
+
+//! The block just repaired into the click share, and the key's scale from it.
+//! See Config::bodyShare. Digital silence adds nothing and leaves it as it is.
+void Channel::shareBlock() {
+    const int blk = (int)kBlock;
+    const double * x = &m_dry[(size_t)m_pad];
+    const double * y = &m_win[(size_t)m_pad];
+    double d[kBlock];
+    for (int i = 0; i < blk; ++i) d[i] = x[i] - y[i];
+    const double leak = exp(-(double)blk / (m_cfg.bodyShareMem * m_cfg.rate));
+    m_cs.px = m_cs.px * leak + bandPower(x, blk, m_csB, m_cs.zx);
+    m_cs.pd = m_cs.pd * leak + bandPower(d, blk, m_csB, m_cs.zd);
+    const double span = m_cfg.bodyShare1 - m_cfg.bodyShare0, v = clickShare();
+    m_cs.key = (span > 0.0) ? dmin(dmax((v - m_cfg.bodyShare0) / span, 0.0), 1.0)
+                            : (v >= m_cfg.bodyShare1 ? 1.0 : 0.0);
+}
+
+double Channel::clickShare() const {
+    return 10.0 * log10((m_cs.pd + 1e-30) / (m_cs.px + 1e-20));
 }
 
 //! This block's newest samples through the band into the frame being taken;

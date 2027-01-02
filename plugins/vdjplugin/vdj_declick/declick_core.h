@@ -293,6 +293,23 @@ struct Config {
     double bodyRateWin  = 0.1;     //!< seconds
     double bodyHold     = 0.5;     //!< seconds
     double bodyRelease  = 2.0;     //!< seconds
+    //! The click share. A click's low body goes with the click, so where the
+    //! clicks are small beside the music there is no body to take, and the
+    //! stage took music: seven Di Sarli LPs, 1956-58, whose crackle is as
+    //! dense as a shellac's and 5-10 dB lower. So the key is scaled by the
+    //! power the repair took of bodyShareLo..bodyShareHi over the power of the
+    //! input there, averaged over the last bodyShareMem seconds: nothing at
+    //! bodyShare0 dB, all of it from bodyShare1. The flank repair and the fine
+    //! stage follow this key too; the carpet and surface keys are left as they
+    //! are, and so are the low pops: a thump does not go by the clicks' size.
+    //! See the README, "Clicks without a body: the click share".
+    int    bodyShare    = 1;
+    double bodyShareLo  = 6000.0;  //!< Hz
+    double bodyShareHi  = 10000.0;
+    double bodyShare0   = -14.0;   //!< dB
+    double bodyShare1   = -11.0;
+    double bodyShareMem = 60.0;    //!< seconds
+    int    bodyShareOn  = 0;       //!< bodyShare, and the rate has the band
     int    bodyN        = 2048;    //!< from the sample rate alone
     int    bodyLatency  = 0;       //!< bodyDelay(bodyN) if body, else 0
 
@@ -911,6 +928,7 @@ struct Config {
             && noteKeepBins == o.noteKeepBins
             && hissHist == o.hissHist && hissLo == o.hissLo
             && surfaceHist == o.surfaceHist
+            && bodyShareOn == o.bodyShareOn
             && surfaceLo == o.surfaceLo && surfaceHi == o.surfaceHi;
     }
 };
@@ -1031,6 +1049,15 @@ struct Surface {
     double key = 0.0;
 };
 
+//! The click share's state: the band filter over the input and over what the
+//! repair took, their leaky powers, and the share of the body key that is left.
+//! See Config::bodyShare.
+struct ClickShare {
+    double zx[8] = {}, zd[8] = {};
+    double px = 0.0, pd = 0.0;
+    double key = 0.0;
+};
+
 //! What a warm pass keeps (see Channel::beginWarm()), held apart from the
 //! channel that ran it: Channel::saveWarm() fills it, Channel::adoptWarm()
 //! starts a channel from it as from the warmed channel itself. For a host
@@ -1056,6 +1083,7 @@ private:
     Hiss m_h;
     std::vector<float> m_hRing;
     Surface m_sf;
+    ClickShare m_cs;
     uint64_t m_warmBlocks = 0;
     uint64_t m_nWarmT = 0;
     std::vector<double> m_nWarm;
@@ -1248,6 +1276,8 @@ public:
     //! The same of the surface key, and the key as it stands.
     uint64_t surfaceOpenBlocks() const { return m_sfOpen; }
     double surfaceKey() const { return m_sf.key; }
+    //! The click share, dB. See Config::bodyShare.
+    double clickShare() const;
     double carpetKey() const { return m_c.key; }
 
     //! Diagnostics for the micro stage: frames it took something from. See
@@ -1318,6 +1348,7 @@ private:
     //! The surface key, once per repair block; see Config::surface.
     void surfaceBlock();
     void surfaceKeyNow();
+    void shareBlock();
     //! The note keep's frame starting at its sample `start` is complete.
     void noteHop(uint64_t start);
     //! The low pop stage's frame is complete; its first sample is low-rate
@@ -1636,6 +1667,8 @@ private:
     //! the body key alone, which is what the low pop stage goes by.
     double m_sfB[20] = {};
     Surface m_sf;
+    double m_csB[20] = {};          //!< the click share's band; see Config::bodyShare
+    ClickShare m_cs;
     std::vector<float> m_sfRing;
     uint64_t m_sfOpen = 0;
     double m_bOwn = 0.0;

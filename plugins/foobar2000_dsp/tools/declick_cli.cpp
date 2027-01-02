@@ -66,6 +66,10 @@ void usage() {
         "  --body-peak <x>    Sigma a run must peak at to count towards its key (default 6)\n"
         "  --body-rate0 <x>   Strong runs per second where the key starts to open (default 20)\n"
         "  --body-rate1 <x>   ... and where it is fully open (default 60)\n"
+        "  --body-share <0|1> Scale that key by how much of 6-10 kHz is clicks (default 1)\n"
+        "  --body-share0 <dB> The share where it starts to open (default -14)\n"
+        "  --body-share1 <dB> ... and where it is fully open (default -11)\n"
+        "  --body-share-mem <s> Seconds the share is averaged over (default 60)\n"
         "  --body-release <s> Seconds the key stays open after it last was (default 2)\n"
         "  --fine <0|1>       The fine stage, above fine-lo, under the body key (default 1)\n"
         "  --fine-lo <Hz>     Where the fine stage starts (default 4500)\n"
@@ -227,6 +231,8 @@ const ConfigFlag kConfigFlags[] = {
     DBL("--body-peak",             bodyPeak),
     DBL("--body-rate0",            bodyRate0),
     DBL("--body-rate1",            bodyRate1),
+    INT("--body-share",            bodyShare),
+    DBL("--body-share-mem",        bodyShareMem),
     DBL("--body-release",          bodyRelease),
     INT("--fine",                  fine),
     DBL("--fine-lo",               fineLo),
@@ -370,6 +376,7 @@ int main(int argc, char ** argv) {
     std::vector<std::pair<const ConfigFlag *, float> > flags;   // in the order given
     float warmStart = 0.0f;
     declick::Config cfg;
+    float share0 = (float)cfg.bodyShare0, share1 = (float)cfg.bodyShare1;      // negative dB, as the next
     float surfaceL0 = (float)cfg.surfaceL0, surfaceL1 = (float)cfg.surfaceL1;   // negative dB, so not in the table
     for (int i = 3; i < argc; ++i) {
         const std::string a = argv[i];
@@ -388,6 +395,8 @@ int main(int argc, char ** argv) {
         ++i;
         if (const ConfigFlag * f = findFlag(a)) flags.push_back(std::make_pair(f, v));
         else if (a == "--warm-start") warmStart = v;
+        else if (a == "--body-share0") share0 = v;
+        else if (a == "--body-share1") share1 = v;
         else if (a == "--surface-l0") surfaceL0 = v;
         else if (a == "--surface-l1") surfaceL1 = v;
         else if (a == "-s") params.sensitivity = v;
@@ -411,6 +420,8 @@ int main(int argc, char ** argv) {
     const unsigned channels = audio.channels;
     const size_t frames = audio.frames();
 
+    cfg.bodyShare0 = share0;
+    cfg.bodyShare1 = share1;
     cfg.surfaceL0 = surfaceL0;
     cfg.surfaceL1 = surfaceL1;
     const auto apply = [&](bool late) {
@@ -569,6 +580,9 @@ int main(int argc, char ** argv) {
             printf("  carpet: key open over %.1f%% of the stream\n",
                    seen ? 100.0 * (double)(carpetOpen * declick::kBlock) / (double)seen : 0.0);
         }
+        if (cfg.bodyShareOn)
+            for (unsigned c = 0; c < channels; ++c)
+                printf("  clicks: %.1f dB of 6-10 kHz at the end, channel %u\n", chans[c]->clickShare(), c + 1);
         // The surface key, likewise.
         if (cfg.surfaceHist > 0) {
             uint64_t open = 0;
