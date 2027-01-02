@@ -10,6 +10,7 @@
 #include <stdlib.h>
 
 #include <algorithm>
+#include <limits>
 #include <memory>
 #include <new>
 #include <vector>
@@ -245,6 +246,21 @@ int main() {
         const Sig z = run(wet, *q, def, 1000);
         const double err = energyDb(z, &wet, 50 * kRate) - energyDb(wet, NULL, 50 * kRate);
         check(err < -35.0, "lets go of a wrong delay, dB left", err);
+
+        // Samples that are not audio, in the opening and in the middle. Any of them
+        // let into the running sums would be there to the end. What they stood in
+        // for is missing, and that alone moves the measured share by 0.013.
+        Sig bad(wet);
+        bad[5 * kRate]  = std::numeric_limits<double>::quiet_NaN();
+        bad[10 * kRate] = std::numeric_limits<double>::infinity();
+        bad[20 * kRate] = -1e30;
+        const auto b = measure(bad);
+        check(b->echoLag == p->echoLag && fabsf(b->echoStart - p->echoStart) < 0.02f,
+              "measured the same with bad samples in it", b->echoStart - p->echoStart);
+        const Sig o = run(bad, *p, def, 1000);
+        check(std::all_of(o.begin(), o.end(), [](double v) { return fabs(v) < 10.0; }), "which do not come out");
+        const double left = energyDb(o, &y, 30 * kRate) - energyDb(y, NULL, 30 * kRate);
+        check(left < -60.0, "and leave nothing behind, dB", left);
     }
     printf("echo that starts out weak\n");
     {

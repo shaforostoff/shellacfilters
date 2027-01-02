@@ -41,6 +41,11 @@ int bandOf(double hz) {
     return b;
 }
 
+//! NaN, infinity and what no audio can be become silence: in the running sums and
+//! the tails, one such sample would stay for the rest of the track. The limit
+//! leaves room for a float to hold the square of a whole transform.
+template <class S> inline S sane(S x) { return x > (S)-1e6 && x < (S)1e6 ? x : (S)0; }
+
 float clamp01(float x) { return x < 0.0f ? 0.0f : (x > 1.0f ? 1.0f : x); }
 
 void sqrtHann(float * w, int n) {
@@ -458,8 +463,8 @@ void Analyzer::push(const S * in, size_t frames, unsigned channels) {
         m_mono.resize(at + n);
         float * l = &m_l[m_fill], * rr = &m_r[m_fill], * mono = &m_mono[at];
         for (size_t i = 0; i < n; ++i, in += channels) {
-            l[i]  = (float)in[0];
-            rr[i] = (float)in[r];
+            l[i]  = (float)sane(in[0]);
+            rr[i] = (float)sane(in[r]);
             mono[i] = 0.5f * (l[i] + rr[i]);
         }
         frames -= n;
@@ -811,7 +816,7 @@ size_t Engine::push(const S * in, size_t frames, bool * ready) {
     const size_t take = std::min(frames, (size_t)(m_hop - m_fill));
     for (unsigned c = 0; c < m_ch; ++c) {
         double * d = &m_in[(size_t)c * m_n + m_seg * m_hop + m_fill];
-        if (in) for (size_t i = 0; i < take; ++i) d[i] = (double)in[i * m_ch + c];
+        if (in) for (size_t i = 0; i < take; ++i) d[i] = (double)sane(in[i * m_ch + c]);
         else    std::fill(d, d + take, 0.0);
     }
     m_fill += (int)take;
