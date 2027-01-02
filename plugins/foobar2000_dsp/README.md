@@ -4488,6 +4488,8 @@ scripts/
   sync_cores.sh                   the same list, for machines with no PowerShell
 common/                           shared by the components; no .cpp of its own
   mailbox.h                       settings hand-off to the audio thread, no lock
+  track_scout.h                   the thread that reads the playing file ahead, for
+                                  Dehum and Deverb
   dsp_channels.h                  one core per channel, and running them on a chunk
   dsp_chain.h                     finds and rewrites a DSP's preset in the chain
   dsp_element.h                   base of the UI elements that edit the DSP chain

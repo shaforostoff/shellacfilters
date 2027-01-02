@@ -43,7 +43,7 @@ public:
         m_pending.post(s);
         m_active = s.params;
         m_cfg.compute(m_active, 44100.0);
-        // Here, once, rather than at a track change: see dehum_scout.h.
+        // Here, once, rather than at a track change: see track_scout.h.
         m_scout = dehum_scout::Scout::make();
     }
 
@@ -145,10 +145,11 @@ public:
         }
 
         if (m_scout) {
-            dehum::LineReport lines[dehum::kMaxLines];
-            const int found = m_scout->take(lines, (int)dehum::kMaxLines);
-            if (found > 0) {
-                for (size_t c = 0; c < m_chan.size(); ++c) m_chan[c]->adopt(lines, found);
+            // Once per track: adopting the lines every chunk would keep resetting the
+            // score of one the detector had already decided to let go of.
+            dehum_scout::Job::Answer found;
+            if (m_scout->take(found) && found.count > 0) {
+                for (size_t c = 0; c < m_chan.size(); ++c) m_chan[c]->adopt(found.lines, found.count);
             }
         }
 
