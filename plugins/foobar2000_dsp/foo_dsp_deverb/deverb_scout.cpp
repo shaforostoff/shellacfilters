@@ -91,6 +91,12 @@ bool scan(const Service & svc, Scout::Slot & slot, const Request & req, deverb::
     abort_callback & abort = slot.abort;
     service_ptr_t<input_decoder> decoder;
     input_entry::g_open_for_decoding(decoder, service_ptr_t<file>(), req.path, abort);
+    double seconds = 0.0;
+    try {
+        file_info_impl info;
+        decoder->get_info(req.subsong, info, abort);
+        seconds = info.get_length();
+    } catch (exception_aborted const &) { throw; } catch (...) {}   // only saves memory
     decoder->initialize(req.subsong, input_flag_simpledecode, abort);
 
     deverb::scoped_flush_denormals ftz;
@@ -106,7 +112,8 @@ bool scan(const Service & svc, Scout::Slot & slot, const Request & req, deverb::
         if (rate == 0) {
             rate = sr;
             wanted = (uint64_t)(kSecondsToRead * sr);
-            analyzer.configure(rate);
+            // A second over: the length can be rounded, and growing means a copy.
+            analyzer.configure(rate, seconds > 0.0 ? (size_t)(std::min(seconds + 1.0, kSecondsToRead) * sr) : 0);
         } else if (sr != rate) {
             break;
         }
@@ -199,6 +206,7 @@ public:
         Service * svc = NULL;
         try {
             svc = new Service();
+            svc->memory.reserve(kRemembered);
             svc->thread = std::thread(&threadMain, svc);
         } catch (...) {
             delete svc;

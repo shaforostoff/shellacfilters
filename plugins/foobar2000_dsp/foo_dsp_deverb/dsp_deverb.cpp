@@ -16,7 +16,6 @@
 
 #include <algorithm>
 #include <memory>
-#include <vector>
 
 using deverb::Params;
 using deverb::Profile;
@@ -107,9 +106,8 @@ public:
 
         const audio_sample * data = chunk->get_data();
         if (data == NULL) return true;
-        process(data, frames);
         m_owed += frames;
-        emit();
+        process(data, frames);
         return false;      // our own chunks carry the audio
     }
 
@@ -154,44 +152,47 @@ private:
         return true;
     }
 
+    //! Runs `frames` through the engine, silence if `data` is null. What comes out,
+    //! no more than is owed, goes straight into a chunk of its own.
     void process(const audio_sample * data, size_t frames) {
         deverb::scoped_flush_denormals ftz;
+        const size_t hop = (size_t)m_engine.hop();
+        const size_t made = ((size_t)m_engine.pending() + frames) / hop * hop;
+        size_t left = (size_t)std::min<uint64_t>(made - std::min(m_skip, made), m_owed);
+        audio_sample * to = NULL;
+        if (left > 0) {
+            audio_chunk * out = insert_chunk(left * m_channels);
+            out->allocate(left * m_channels);
+            out->set_sample_count(left);
+            out->set_srate(m_rate);
+            out->set_channels(m_channels, m_config);
+            to = out->get_data();
+            m_owed -= left;
+        }
         while (frames > 0) {
             bool ready = false;
             const size_t n = m_engine.push(data, frames, &ready);
-            data += n * m_channels;
+            if (data != NULL) data += n * m_channels;
             frames -= n;
             if (!ready) continue;
             // What comes out first after a restart is from before the start.
-            const size_t hop = (size_t)m_engine.hop();
-            const size_t skip = std::min(m_skip, hop);
+            const size_t skip = std::min(m_skip, hop), take = std::min(hop - skip, left);
             m_skip -= skip;
-            const double * const o = m_engine.out();
-            for (size_t i = skip * m_channels; i < hop * m_channels; ++i) m_ready.push_back((audio_sample)o[i]);
+            left -= take;
+            const double * o = m_engine.out() + skip * m_channels;
+            for (size_t i = take * m_channels; i > 0; --i) *to++ = (audio_sample)*o++;
         }
-    }
-
-    void emit() {
-        const size_t n = (size_t)std::min<uint64_t>(m_ready.size() / std::max(1u, m_channels), m_owed);
-        if (n > 0) {
-            audio_chunk * out = insert_chunk(n * m_channels);
-            out->set_data(&m_ready[0], n, m_channels, m_rate, m_config);
-            m_owed -= n;
-        }
-        m_ready.clear();   // keeps its memory; only a drain leaves any behind
     }
 
     //! Everything taken in leaves, and the engine is as new.
     void drain() {
         if (m_channels == 0 || m_owed == 0) return;
-        m_zeros.assign((size_t)m_engine.hop() * m_channels, 0);
-        while ((m_ready.size() / m_channels) < m_owed) process(&m_zeros[0], m_engine.hop());
-        emit();
+        const uint64_t hop = m_engine.hop();
+        process(NULL, (size_t)((m_owed + m_skip + hop - 1) / hop * hop - m_engine.pending()));
         restart();
     }
 
     void restart() {
-        m_ready.clear();
         m_owed = 0;
         if (m_channels == 0) return;
         m_engine.reset();
@@ -210,7 +211,6 @@ private:
     unsigned m_channels = 0, m_rate = 0, m_config = 0;
     uint64_t m_owed = 0;     //!< frames taken in and not yet given back
     size_t   m_skip = 0;     //!< of the engine's output still to drop
-    std::vector<audio_sample> m_ready, m_zeros;
 
     metadb_handle_ptr m_track;
     std::unique_ptr<deverb_scout::Scout> m_scout;
